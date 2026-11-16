@@ -85,6 +85,7 @@ __pycache__/
 /db/*.db-journal
 /mini-services/*/data/audit.jsonl
 /mini-services/*/data/token_usage.jsonl
+/mini-services/*/data/token_limits.json
 
 # agent / sandbox artifacts
 /tool-results/

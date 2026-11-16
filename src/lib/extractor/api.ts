@@ -317,6 +317,11 @@ export type ProviderQuota = {
     completion_tokens: number;
     total_tokens: number;
     estimated_calls: number;
+    /** مجموع الحصص المحدَّدة يدوياً (null إن لم تُحدَّد أي حصة) */
+    limit_tokens?: number | null;
+    /** المستهلك المتبقي محسوباً من الحصص المحدَّدة (null إن لا حصة) */
+    remaining_tokens?: number | null;
+    models_with_limit?: number;
     remaining?: number | null;
     provider_used_tokens?: number | null;
     remaining_note_ar?: string;
@@ -328,6 +333,10 @@ export type ProviderQuota = {
       completion_tokens: number;
       total_tokens: number;
       estimated_calls: number;
+      /** الحصة الكاملة لهذا النموذج إن حدّدها المستخدم */
+      limit_tokens?: number | null;
+      /** الحصة − المستهلك (null إن لا حصة) */
+      remaining_tokens?: number | null;
       last_used?: string | null;
     }>;
   };
@@ -343,6 +352,23 @@ export async function providerQuota(
   return pyFetch(
     "providers/quota",
     jsonInit("POST", { base_url: baseUrl, api_key: apiKey || undefined, timeout })
+  );
+}
+
+/** ضبط «الحصة الكاملة» بالتوكنز لنموذج (البوابات لا تعلنها) — null/0 = حذف. */
+export async function setTokenLimit(
+  baseUrl: string,
+  model: string,
+  limitTokens: number | null
+): Promise<{
+  ok: boolean;
+  host: string;
+  limits: Record<string, number>;
+  tokens?: ProviderQuota["tokens"];
+}> {
+  return pyFetch(
+    "providers/token_limit",
+    jsonInit("POST", { base_url: baseUrl, model, limit_tokens: limitTokens })
   );
 }
 

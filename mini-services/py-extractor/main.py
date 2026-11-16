@@ -25,7 +25,7 @@ from pydantic import BaseModel
 
 from core import analyzer, audit, benchmark, consensus, enhancer, evaluator
 from core import exporter, extractor, glossary, kb, mechanic, merger, modelimg
-from core import pdfio, planner, providers, tuner, verifier
+from core import pdfio, planner, providers, tuner, usage as token_usage, verifier
 
 SERVICE = "py-extractor"
 VERSION = "7.1"
@@ -321,6 +321,28 @@ async def providers_quota(req: QuotaReq):
     audit.log("provider.quota", target=ping.get("host") or "",
               details={"status": ping.get("status"), "exhausted": ping.get("exhausted")})
     return {"ok": True, **ping}
+
+
+class TokenLimitReq(BaseModel):
+    base_url: str
+    model: str
+    # الحصة الكاملة بالتوكنز لهذا النموذج؛ null أو 0 = حذف الحصة
+    limit_tokens: Optional[int] = None
+
+
+@app.post("/api/providers/token_limit")
+async def providers_token_limit(req: TokenLimitReq):
+    """ضبط «الحصة الكاملة» بالتوكنز لنموذج — لأن البوابات لا تعلن سقفاً.
+
+    تُحفظ محلياً (data/token_limits.json) ويُحسب المتبقي من عدّاد الاستهلاك،
+    فيصبح لكل نموذج: الحصة الكاملة / المستهلك / المتبقي.
+    """
+    host = providers.host_from_base_url(req.base_url)
+    limits = token_usage.set_limit(host, req.model, req.limit_tokens)
+    summary = token_usage.summary(host)
+    audit.log("provider.token_limit", target=host, model=req.model,
+              details={"limit": req.limit_tokens, "models": len(limits)})
+    return {"ok": True, "host": host, "limits": limits, "tokens": summary}
 
 
 # ═══════════════ GET /api/enhance/profiles ═══════════════

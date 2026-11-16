@@ -82,6 +82,14 @@ def normalize_base_url(base_url: Optional[str]) -> str:
     return u
 
 
+def host_from_base_url(base_url: Optional[str]) -> str:
+    """اسم المضيف الفعلي بعد تسوية الرابط — مفتاح عدّاد التوكنز والحصص."""
+    try:
+        return urlsplit(normalize_base_url(base_url)).netloc.lower()
+    except ValueError:
+        return ""
+
+
 def _is_free(name: str, meta, url: str) -> bool:
     """حكم المجانية: رابط دائم المجانية، أو :free/-free، أو تسعير OpenRouter صفر."""
     try:
@@ -400,7 +408,7 @@ def check_provider_quota(base_url: str, api_key: Optional[str] = None,
     """
     root = normalize_base_url(base_url)
     low = root.lower()
-    host = urlsplit(root).netloc
+    host = host_from_base_url(base_url)
     # عدّاد التوكنز المحلي (لا تكشفه بوابات new-api عبر مفتاح API): يُرفَق
     # دائماً حتى لو كان فحص الرصيد المالي غير مدعوم — يبقى المستخدم عارفاً استهلاكه.
     def _tokens_block(token_remaining: Optional[Any] = None,
@@ -412,7 +420,7 @@ def check_provider_quota(base_url: str, api_key: Optional[str] = None,
         if token_remaining is None:
             s["remaining_note_ar"] = (
                 "البوابة لا تعلن سقف توكنز — المستهلك محسوب من عدّاد التطبيق "
-                "(من استجابات النموذج)"
+                "من استجابات النموذج. حدّد «الحصة» لنموذج ليُحسب المتبقي بدقة."
             )
         else:
             s["remaining_note_ar"] = "التوكنز المتبقية كما تعلنها البوابة"

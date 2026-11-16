@@ -59,6 +59,7 @@ import {
   healthBatch,
   healthCheck,
   providerQuota,
+  setTokenLimit,
 } from "@/lib/extractor/api";
 import { OLLAMA_BASE_URL } from "@/lib/extractor/failover";
 import type { ProviderQuota } from "@/lib/extractor/api";
@@ -164,6 +165,10 @@ const [auditLoading, setAuditLoading] = useState(false);
   // 16: فحص الرمز/الحصة
   const [quotaChecking, setQuotaChecking] = useState(false);
   const [quota, setQuota] = useState<ProviderQuota | null>(null);
+  // حصة التوكنز لكل نموذج (البوابات لا تعلنها): تحرير سطري داخل بطاقة التوكنز
+  const [limitEdit, setLimitEdit] = useState<string | null>(null);
+  const [limitDraft, setLimitDraft] = useState("");
+  const [limitSaving, setLimitSaving] = useState(false);
   // إظهار/إخفاء مفتاح API (زر العين داخل الحقل — بنمط حقول كلمة السر في Material)
   const [showApiKey, setShowApiKey] = useState(false);
   // تخصيص المفاتيح: مسودة مفتاح المزود النشط (لا تُكتب للمخزن إلا بزر «حفظ المفتاح»)
@@ -498,7 +503,10 @@ const [auditLoading, setAuditLoading] = useState(false);
         ? ` — المستهلك: ${money(q.used, cur)}`
         : "";
       const tokTxt = q.tokens && q.tokens.total_tokens
-        ? ` — التوكنز: ${count(q.tokens.total_tokens)}`
+        ? ` — التوكنز: ${count(q.tokens.total_tokens)}` +
+          (q.tokens.remaining_tokens !== null && q.tokens.remaining_tokens !== undefined
+            ? ` (المتبقي ${count(q.tokens.remaining_tokens)})`
+            : "")
         : "";
       if (q.exhausted) {
         toast.warning(`⚠️ الرصيد ${currentProvider.name_ar} مستنزف${usedTxt}${tokTxt}`);
@@ -516,6 +524,51 @@ const [auditLoading, setAuditLoading] = useState(false);
       toast.error(e instanceof Error ? e.message : "فشل فحص الرصيد");
     } finally {
       setQuotaChecking(false);
+    }
+  };
+
+  // حصة نموذج: تُحفظ محلياً في الخلفية (data/token_limits.json) ويُعاد الملخص
+  // الجديد فوراً حتى تظهر الأعمدة الثلاثة: الحصة الكاملة/المستهلك/المتبقي.
+  const onSaveTokenLimit = async (model: string, raw: string) => {
+    const url =
+      settings.baseUrl.trim() ||
+      (currentProvider.id !== "custom" ? currentProvider.baseUrl : "");
+    if (!url) {
+      toast.warning("أدخل base_url أولاً ثم حدّد الحصة");
+      return;
+    }
+    const cleaned = (raw || "").replace(/[^\d]/g, "");
+    const value = cleaned ? parseInt(cleaned, 10) : 0;
+    setLimitSaving(true);
+    try {
+      const res = await setTokenLimit(url, model, value > 0 ? value : null);
+      if (res.tokens) {
+        setQuota((q) =>
+          q && q.tokens
+            ? {
+                ...q,
+                tokens: {
+                  ...q.tokens,
+                  ...res.tokens,
+                  // القيم المعلنة من البوابة تبقى كما هي
+                  remaining: q.tokens.remaining,
+                  remaining_note_ar: q.tokens.remaining_note_ar,
+                },
+              }
+            : q
+        );
+      }
+      toast.success(
+        value > 0
+          ? `حصة ${model}: ${count(value)} توكن`
+          : `حُذفت حصة ${model}`
+      );
+      setLimitEdit(null);
+      setLimitDraft("");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "تعذر حفظ الحصة");
+    } finally {
+      setLimitSaving(false);
     }
   };
 
@@ -838,62 +891,182 @@ const [auditLoading, setAuditLoading] = useState(false);
                     </Button>
                   )}
                 </div>
-                {quota?.tokens && (
-                  <div className="mt-2 rounded-md border bg-muted/20 p-2 text-[11px] space-y-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="font-medium">🔤 التوكنز المستهلكة:</span>
-                      <b className="font-mono">{count(quota.tokens.total_tokens)}</b>
-                      <span className="text-muted-foreground">
-                        (إدخال {count(quota.tokens.prompt_tokens)} · إخراج{" "}
-                        {count(quota.tokens.completion_tokens)} · {count(quota.tokens.calls)}{" "}
-                        استدعاء)
-                      </span>
-                      {quota.tokens.remaining !== null &&
-                        quota.tokens.remaining !== undefined && (
-                          <span className="text-primary">
-                            المتبقي: <b className="font-mono">{count(quota.tokens.remaining)}</b>
+                {quota?.tokens && (() => {
+                  const tk = quota.tokens;
+                  const totalLimit = tk.limit_tokens ?? null;
+                  const totalRemaining = tk.remaining_tokens ?? null;
+                  return (
+                    <div className="mt-2 rounded-md border bg-muted/20 p-2 text-[11px] space-y-2">
+                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                        <div className="rounded border bg-background/70 px-2 py-1">
+                          <div className="text-muted-foreground">🔤 التوكنز الكلي</div>
+                          <div className="font-mono text-sm font-semibold">
+                            {count(tk.total_tokens)}
+                          </div>
+                        </div>
+                        <div className="rounded border bg-background/70 px-2 py-1">
+                          <div className="text-muted-foreground">📦 الحصة الكاملة</div>
+                          <div className="font-mono text-sm font-semibold">
+                            {totalLimit === null ? (
+                              <span className="text-muted-foreground">غير محددة</span>
+                            ) : (
+                              count(totalLimit)
+                            )}
+                          </div>
+                        </div>
+                        <div className="rounded border bg-background/70 px-2 py-1">
+                          <div className="text-muted-foreground">📉 المستهلك</div>
+                          <div className="font-mono text-sm font-semibold">
+                            {count(tk.total_tokens)}
+                          </div>
+                        </div>
+                        <div className="rounded border bg-background/70 px-2 py-1">
+                          <div className="text-muted-foreground">✅ المتبقي</div>
+                          <div className="font-mono text-sm font-semibold text-primary">
+                            {totalRemaining === null ? (
+                              <span className="text-muted-foreground">غير معلن</span>
+                            ) : (
+                              count(totalRemaining)
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
+                        <span>
+                          إدخال {count(tk.prompt_tokens)} · إخراج{" "}
+                          {count(tk.completion_tokens)} · {count(tk.calls)} استدعاء
+                        </span>
+                        {tk.estimated_calls > 0 && (
+                          <span className="text-amber-600" title="قنوات لم تُرجع usage فحُسب من طول النص">
+                            منها {count(tk.estimated_calls)} تقديرية
                           </span>
                         )}
-                      {quota.tokens.estimated_calls > 0 && (
-                        <span className="text-amber-600" title="قنوات لم تُرجع usage فحُسب من طول النص">
-                          منها {count(quota.tokens.estimated_calls)} تقديرية
-                        </span>
-                      )}
-                    </div>
-                    {quota.tokens.models.length > 0 ? (
-                      <div className="max-h-32 overflow-y-auto space-y-0.5 pe-1">
-                        {quota.tokens.models.slice(0, 10).map((m) => (
-                          <div key={m.model} className="flex items-center justify-between gap-2">
-                            <span className="truncate" title={m.model}>
-                              {m.model}
-                            </span>
-                            <span className="font-mono whitespace-nowrap">
-                              {count(m.total_tokens)}{" "}
-                              <span className="text-muted-foreground">
-                                ({count(m.calls)} استدعاء
-                                {m.estimated_calls > 0 ? ` · ${count(m.estimated_calls)} تقديري` : ""})
-                              </span>
-                            </span>
-                          </div>
-                        ))}
-                        {quota.tokens.models.length > 10 && (
-                          <p className="text-muted-foreground">
-                            + {quota.tokens.models.length - 10} نموذجاً آخر…
-                          </p>
-                        )}
                       </div>
-                    ) : (
-                      <p className="text-muted-foreground">
-                        لا استهلاك مسجّل بعد — يُحسب من أول استخراج عبر التطبيق.
-                      </p>
-                    )}
-                    {quota.tokens.remaining_note_ar && (
+
+                      {tk.models.length > 0 ? (
+                        <div className="max-h-44 overflow-y-auto pe-1">
+                          <table className="w-full text-[11px]">
+                            <thead>
+                              <tr className="text-muted-foreground">
+                                <th className="text-start font-medium py-0.5">النموذج</th>
+                                <th className="text-start font-medium py-0.5">الحصة الكاملة</th>
+                                <th className="text-start font-medium py-0.5">المستهلك</th>
+                                <th className="text-start font-medium py-0.5">المتبقي</th>
+                                <th className="py-0.5" />
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {tk.models.slice(0, 12).map((m) => (
+                                <tr key={m.model} className="border-t border-border/40 align-top">
+                                  <td className="py-0.5 pe-1 max-w-[150px] truncate" title={m.model}>
+                                    {m.model}
+                                  </td>
+                                  <td className="py-0.5 font-mono whitespace-nowrap">
+                                    {m.limit_tokens ? (
+                                      count(m.limit_tokens)
+                                    ) : (
+                                      <span className="text-muted-foreground">—</span>
+                                    )}
+                                  </td>
+                                  <td className="py-0.5 font-mono whitespace-nowrap">
+                                    {count(m.total_tokens)}
+                                    <span className="text-muted-foreground">
+                                      {" "}({count(m.calls)})
+                                    </span>
+                                  </td>
+                                  <td className="py-0.5 font-mono whitespace-nowrap text-primary">
+                                    {m.remaining_tokens === null ||
+                                    m.remaining_tokens === undefined ? (
+                                      <span className="text-muted-foreground">—</span>
+                                    ) : (
+                                      count(m.remaining_tokens)
+                                    )}
+                                  </td>
+                                  <td className="py-0.5 text-end whitespace-nowrap">
+                                    {limitEdit === m.model ? (
+                                      <span className="inline-flex items-center gap-1">
+                                        <input
+                                          value={limitDraft}
+                                          onChange={(e) => setLimitDraft(e.target.value)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === "Enter") {
+                                              void onSaveTokenLimit(m.model, limitDraft);
+                                            } else if (e.key === "Escape") {
+                                              setLimitEdit(null);
+                                              setLimitDraft("");
+                                            }
+                                          }}
+                                          inputMode="numeric"
+                                          placeholder="1000000"
+                                          aria-label={`حصة ${m.model} بالتوكنز`}
+                                          className="h-6 w-24 rounded border bg-background px-1 font-mono"
+                                          autoFocus
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => void onSaveTokenLimit(m.model, limitDraft)}
+                                          disabled={limitSaving}
+                                          className="text-primary disabled:opacity-50"
+                                        >
+                                          حفظ
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setLimitEdit(null);
+                                            setLimitDraft("");
+                                          }}
+                                          className="text-muted-foreground"
+                                        >
+                                          إلغاء
+                                        </button>
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setLimitEdit(m.model);
+                                          setLimitDraft(
+                                            m.limit_tokens ? String(m.limit_tokens) : ""
+                                          );
+                                        }}
+                                        className="text-primary hover:underline"
+                                        title="حدّد الحصة الكاملة لهذا النموذج بالتوكنز ليُحسب المتبقي"
+                                      >
+                                        {m.limit_tokens ? "تعديل" : "+ حصة"}
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                          {tk.models.length > 12 && (
+                            <p className="text-muted-foreground">
+                              + {tk.models.length - 12} نموذجاً آخر…
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="text-muted-foreground">
+                          لا استهلاك مسجّل بعد — يُحسب من أول استخراج عبر التطبيق.
+                        </p>
+                      )}
+
                       <p className="text-muted-foreground/80 leading-relaxed">
-                        {quota.tokens.remaining_note_ar}
+                        {tk.remaining_note_ar}
+                        {totalLimit === null && (
+                          <>
+                            {" "}
+                            اضغط «+ حصة» بجانب أي نموذج لتحديد حصته الكاملة (مثلاً حصة
+                            شهرية) فيظهر المستهلك والمتبقي لكل نموذج.
+                          </>
+                        )}
                       </p>
-                    )}
-                  </div>
-                )}
+                    </div>
+                  );
+                })()}
                 <p className="text-[11px] text-muted-foreground leading-relaxed">
                   كل مزود له <b>مفتاحه الخاص</b> — ما تحفظه هنا يخص «{currentProvider.name_ar}»
                   فقط ولا يُعرض ولا يُرسل عند التبديل إلى مزود آخر. المفاتيح في متصفحك فقط.

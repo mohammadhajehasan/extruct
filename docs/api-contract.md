@@ -50,10 +50,17 @@ Body: `{ base_url:string, api_key?:string, timeout?:number = 8 }`
 - بوابات new-api/one-api (مثل unorouter): `{origin}/v1/dashboard/billing/subscription` (السقف بالدولار، والسنت يُقسم على 100) + `/v1/dashboard/billing/usage`.
   السقف الرمزي الضخم (≥ 1e6 USD) يُعامَل «بلا سقف فعلي» — لا يُختلق رصيد متبقٍ.
 - `tokens`: **عدّاد التطبيق المحلي**. كل استدعاء chat.completions يحمل `usage` فيُسجَّل في `data/token_usage.jsonl` (أرقام فقط — بلا نصوص أو مفاتيح أو صور)، ويُلخَّص عند الفحص:
-  `{ since, calls, prompt_tokens, completion_tokens, total_tokens, estimated_calls, models:[{model,calls,prompt_tokens,completion_tokens,total_tokens,estimated_calls,last_used}] }`
+  `{ since, calls, prompt_tokens, completion_tokens, total_tokens, estimated_calls, limit_tokens, remaining_tokens, models_with_limit, models:[{model,calls,prompt_tokens,completion_tokens,total_tokens,estimated_calls,limit_tokens,remaining_tokens,last_used}] }`
   البوابات أعلاه لا تعرض توكنز كل نموذج عبر مفتاح API (`/api/user/self`, `/api/log/self` ⇒ 401)، فالمصدر هو الاستجابات نفسها؛ وإن حذفت قناة حقل `usage` يُقدَّر من طول النص ويُعلَّم `estimated`.
-- المتبقي من التوكنز يبقى `null` إن لم تعلن البوابة سقفاً — مع توضيح في `tokens.remaining_note_ar` (لا تخمين).
+- **الحصة الكاملة لكل نموذج**: البوابات لا تعلن سقف توكنز لا إجمالاً ولا لكل نموذج، لذلك تُحفظ الحصص التي يحدّدها المستخدم في `data/token_limits.json` (مفتاحها المضيف ثم اسم النموذج). عند وجود حصة: `limit_tokens` = الحصة، `remaining_tokens` = الحصة − المستهلك (لا يقل عن صفر)، ويُجمعان في أعلى الكتلة (`limit_tokens`/`remaining_tokens`/`models_with_limit`). بلا حصة يبقى الاثنان `null` مع توضيح في `remaining_note_ar` (لا تخمين).
+- المتبقي من التوكنز الذي تعلنه البوابة (مثل OpenRouter) يظهر في `tokens.remaining` منفصلاً عن `tokens.remaining_tokens` المحسوب من الحصة المحلية.
 → `{ ok:true, remaining, limit, used, exhausted, status:"active"|"exhausted"|"unlimited"|"unsupported"|"error", currency, host, note_ar, tokens:{…} }`
+
+### POST /api/providers/token_limit (الحصة الكاملة لكل نموذج)
+Body: `{ base_url:string, model:string, limit_tokens?:int|null }`
+- يضبط/يحذف حصة توكنز لنموذج (`null` أو `0` = حذف). تُحفظ محلياً فقط، ولا تُرسل لأي مزود.
+- الغرض: إظهار «الحصة الكاملة / المستهلك / المتبقي» بدقة رغم أن البوابة لا تعلن سقفاً.
+→ `{ ok:true, host:string, limits:{<model>:int}, tokens:{…نفس كتلة quota…} }`
 
 ### تصنيفات الأخطاء الموحدة (15.10.2) — error_type/error_ar
 `error_type` ∈ `geo_blocked | auth_invalid | rate_limited | network_down | unknown` و`error_ar` رسالة عربية ملزمة تعرض كما هي:

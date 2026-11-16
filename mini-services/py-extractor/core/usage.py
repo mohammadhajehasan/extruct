@@ -24,6 +24,8 @@ from typing import Any, Dict, List, Optional
 _DATA_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 PATH = os.environ.get("TOKEN_USAGE_PATH") or os.path.join(_DATA_DIR, "token_usage.jsonl")
+# حصص التوكنز التي يحدّدها المستخدم لكل نموذج (البوابات لا تعلنها): ملف صغير مستقل
+LIMITS_PATH = os.environ.get("TOKEN_LIMITS_PATH") or os.path.join(_DATA_DIR, "token_limits.json")
 
 _LOCK = threading.Lock()
 # سقف حجم السجل: عند تجاوزه يُقصّ إلى النصف الأخير (يحفظ الاتجاه العام بلا تضخم)
@@ -36,8 +38,75 @@ _EMPTY = {
     "completion_tokens": 0,
     "total_tokens": 0,
     "estimated_calls": 0,
+    # الحصة الكاملة (مجموع الحصص المحدَّدة) والمتبقي المحسوب منها
+    "limit_tokens": None,
+    "remaining_tokens": None,
+    "models_with_limit": 0,
     "models": [],
 }
+
+
+def load_limits(host: Optional[str] = None) -> Dict[str, int]:
+    """حصص التوكنز المحدَّدة يدوياً: {model: limit} لمضيف، أو كل المضيفين."""
+    try:
+        with open(LIMITS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    if host is not None:
+        row = data.get((host or "").lower()) or {}
+        out: Dict[str, int] = {}
+        if isinstance(row, dict):
+            for k, v in row.items():
+                try:
+                    iv = int(v)
+                except (TypeError, ValueError):
+                    continue
+                if iv > 0:
+                    out[str(k)] = iv
+        return out
+    return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+
+
+def set_limit(host: str, model: str, limit_tokens: Optional[int]) -> Dict[str, int]:
+    """يضبط/يحذف حصة نموذج (0 أو None = حذف). يعيد حصص المضيف بعد التعديل."""
+    h = (host or "").lower().strip()
+    m = (model or "").strip()
+    try:
+        with _LOCK:
+            try:
+                with open(LIMITS_PATH, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    data = {}
+            except (OSError, ValueError):
+                data = {}
+            row = data.get(h)
+            if not isinstance(row, dict):
+                row = {}
+            try:
+                val = int(limit_tokens or 0)
+            except (TypeError, ValueError):
+                val = 0
+            if val > 0 and m:
+                row[m] = val
+            else:
+                row.pop(m, None)
+            if row:
+                data[h] = row
+            else:
+                data.pop(h, None)
+            os.makedirs(os.path.dirname(LIMITS_PATH), exist_ok=True)
+            tmp = LIMITS_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, LIMITS_PATH)
+    except Exception:  # noqa: BLE001 — لا يُسقط الفحص
+        return {}
+    return load_limits(h)
+
 
 
 def _now_iso() -> str:
@@ -92,11 +161,46 @@ def record(host: str, model: str, prompt_tokens: int = 0,
         return
 
 
+def _finalize(total: Dict[str, Any], host: str) -> Dict[str, Any]:
+    """يضيف الحصص المحدَّدة يدوياً (الحصة الكاملة/المتبقي) ويرتّب النماذج."""
+    rows = list(total.get("models") or [])
+    models: Dict[str, Dict[str, Any]] = {m["model"]: m for m in rows}
+    limits = load_limits(host) if host else {}
+    for name in limits:
+        if name not in models:
+            models[name] = {
+                "model": name, "calls": 0, "prompt_tokens": 0,
+                "completion_tokens": 0, "total_tokens": 0,
+                "estimated_calls": 0, "last_used": None,
+            }
+    defined = 0
+    remaining_sum = 0
+    for name, m in models.items():
+        lim = limits.get(name)
+        if lim and lim > 0:
+            m["limit_tokens"] = lim
+            m["remaining_tokens"] = max(0, lim - int(m.get("total_tokens") or 0))
+            defined += 1
+            remaining_sum += m["remaining_tokens"]
+        else:
+            m["limit_tokens"] = None
+            m["remaining_tokens"] = None
+    if defined:
+        total["limit_tokens"] = sum(limits[n] for n in models if limits.get(n))
+        total["remaining_tokens"] = remaining_sum
+        total["models_with_limit"] = defined
+    total["models"] = sorted(
+        models.values(),
+        key=lambda m: (m["total_tokens"], m.get("limit_tokens") or 0),
+        reverse=True)
+    return total
+
+
 def summary(host: Optional[str] = None) -> Dict[str, Any]:
     """ملخّص الاستهلاك (الإجمالي + لكل نموذج) لمضيف معيّن أو للكل."""
-    if not os.path.exists(PATH):
-        return dict(_EMPTY, models=[])
     wanted = (host or "").lower().strip()
+    if not os.path.exists(PATH):
+        return _finalize(dict(_EMPTY, models=[]), wanted)
     models: Dict[str, Dict[str, Any]] = {}
     total = dict(_EMPTY, models=[])
     try:
@@ -144,7 +248,6 @@ def summary(host: Optional[str] = None) -> Dict[str, Any]:
                 if not total["since"] or (ts and ts < total["since"]):
                     total["since"] = ts
     except OSError:
-        return dict(_EMPTY, models=[])
-    total["models"] = sorted(
-        models.values(), key=lambda m: m["total_tokens"], reverse=True)
-    return total
+        return _finalize(dict(_EMPTY, models=[]), wanted)
+    total["models"] = list(models.values())
+    return _finalize(total, wanted)
