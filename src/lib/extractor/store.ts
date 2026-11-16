@@ -15,6 +15,7 @@ import type {
   MechanicParsed,
 } from "./types";
 import { getExtractB64 } from "./imaging";
+import { normalizeUnclearCell } from "./cell-marks";
 import { smartExtract } from "./failover";
 
 // ---------- الإعدادات (تُحفظ في localStorage فقط — المفاتيح تبقى في المتصفح) ----------
@@ -216,6 +217,7 @@ interface ExtractorStore {
   removeTableResult: (id: string) => void;
   clearTableResults: () => void;
   setTableValue: (resultId: string, rowIdx: number, colIdx: number, value: string) => void;
+  reverseTableColumns: (resultId: string) => void;
 
   // سجلات الميكانيك
   mechanicRecords: MechanicRecord[];
@@ -226,8 +228,8 @@ interface ExtractorStore {
   clearMechanicRecords: () => void;
 
   // الأفلاس (فشل الاستخراج)
-  failures: Array<{ imageId: string; mode: "tables" | "mechanic"; error: string; error_ar?: string; timestamp: number; imageDataUrl?: string; imageName?: string; faceB64s?: string[] }>;
-  addFailure: (f: { imageId: string; mode: "tables" | "mechanic"; error: string; error_ar?: string; timestamp: number; imageDataUrl?: string; imageName?: string; faceB64s?: string[] }) => void;
+  failures: Array<{ imageId: string; mode: "tables" | "mechanic"; error: string; error_ar?: string; error_type?: string; error_detail?: string; attempts_detail?: Array<{ provider: string; error_ar: string; error_type?: string }>; timestamp: number; imageDataUrl?: string; imageName?: string; faceB64s?: string[] }>;
+  addFailure: (f: { imageId: string; mode: "tables" | "mechanic"; error: string; error_ar?: string; error_type?: string; error_detail?: string; attempts_detail?: Array<{ provider: string; error_ar: string; error_type?: string }>; timestamp: number; imageDataUrl?: string; imageName?: string; faceB64s?: string[] }) => void;
   clearFailures: () => void;
   removeFailure: (id: string) => void;
   retryExtraction: (imageId: string, mode: "tables" | "mechanic") => Promise<void>;
@@ -369,6 +371,29 @@ export const useExtractorStore = create<ExtractorStore>()(
           }),
         })),
 
+      // عكس ترتيب الأعمدة لنتيجة جدول — يصلّح أي شذوذ في ترتيب النموذج.
+      // خلايا التدقيق (طابور المراجعة) تُعاد مواضعها حتى تبقى حمراء فوق
+      // الخلية الصحيحة بعد العكس.
+      reverseTableColumns: (resultId) =>
+        set((s) => {
+          const rowLens: number[] = [];
+          const tableResults = s.tableResults.map((t) => {
+            if (t.id !== resultId) return t;
+            const grid = parseCsvSimple(t.csv);
+            grid.forEach((r, i) => (rowLens[i] = r.length));
+            return { ...t, csv: toCsvText(grid.map((r) => r.slice().reverse())) };
+          });
+          const reviewQueue = s.reviewQueue.map((q) => {
+            if (q.resultId !== resultId) return q;
+            if (q.rowIdx === undefined || q.colIdx === undefined) return q;
+            const len = rowLens[q.rowIdx];
+            if (len === undefined) return q;
+            const nc = len - 1 - q.colIdx;
+            return nc === q.colIdx ? q : { ...q, colIdx: nc };
+          });
+          return { tableResults, reviewQueue };
+        }),
+
       mechanicRecords: [],
       addMechanicRecord: (r) => set((s) => ({ mechanicRecords: [...s.mechanicRecords, r] })),
       updateMechanicRecord: (id, p) =>
@@ -386,7 +411,7 @@ export const useExtractorStore = create<ExtractorStore>()(
       clearMechanicRecords: () => set({ mechanicRecords: [] }),
 
       // 16: الأفلاس (فشل الاستخراج)
-      failures: [] as Array<{ imageId: string; mode: "tables" | "mechanic"; error: string; error_ar?: string; timestamp: number; imageDataUrl?: string; imageName?: string; faceB64s?: string[] }>,
+      failures: [] as Array<{ imageId: string; mode: "tables" | "mechanic"; error: string; error_ar?: string; error_type?: string; error_detail?: string; attempts_detail?: Array<{ provider: string; error_ar: string; error_type?: string }>; timestamp: number; imageDataUrl?: string; imageName?: string; faceB64s?: string[] }>,
       addFailure: (f) =>
         set((s) => ({ failures: [...s.failures, f] })),
       clearFailures: () => set({ failures: [] }),
@@ -414,8 +439,8 @@ retryExtraction: async (imageId, mode) => {
           const res = await smartExtract({ mode, imagesB64: srcB64s });
           if (mode === "tables") {
             const { cleanCsvText } = await import("./api");
-            const csv = cleanCsvText(res.text);
-            const grid = parseCsvSimple(csv);
+            const grid = parseTableCsv(cleanCsvText(res.text));
+            const csv = toCsvText(grid);
             const resultId = `tbl_${imageId}_${Date.now().toString(36)}`;
             // Use img data for single image, failure data for group
             const recordImg = hasStoredImage ? img! : { name: failure?.imageName ?? imageId, dataUrl: failure?.imageDataUrl ?? "" };
@@ -642,7 +667,11 @@ export function parseCsvSimple(text: string): string[][] {
     row.push(cell);
     rows.push(row);
   }
-  return rows.filter((r) => r.some((c) => c.trim() !== ""));
+  // تطبيع الخلايا: الشرطة المنفردة (----) التي يكتبها النموذج لخلية غير مقروءة
+  // → UNCLEAR لتظهر حمراء في قائمة المراجعة (تعلّم الغموض — لا تخمين)
+  return rows
+    .filter((r) => r.some((c) => c.trim() !== ""))
+    .map((r) => r.map(normalizeUnclearCell));
 }
 
 export function toCsvText(grid: string[][]): string {
@@ -651,11 +680,48 @@ export function toCsvText(grid: string[][]): string {
       row
         .map((c) => {
           const v = c ?? "";
-          return /[,\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+          return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
         })
         .join(",")
     )
     .join("\n");
+}
+
+// تهيئة اتجاه أعمدة الجدول إلى الترتيب المنطقي العربي (عمود الترقيم «م» أولاً).
+// التفاصيل في table-orient.ts — الجداول بلا أعمدة رقمية تبقى كما أعادها النموذج
+// وزر «عكس الأعمدة» في البطاقة يتيح للمستخدم التصحيح اليدوي.
+import { orientTableGrid } from "./table-orient";
+export { orientTableGrid };
+
+// تحليل CSV نموذج الجداول + تهيئة الاتجاه — نقطة الدخول الموحدة لكل مسارات الاستخراج
+export function parseTableCsv(text: string): string[][] {
+  return orientTableGrid(parseCsvSimple(text));
+}
+
+// هل الجدول عربي (RTL)؟ يكفي ظهور حرف عربي واحد في أي خلية — جداول وثائق
+// المركبات السورية عربية أصلاً، والجداول اللاتينية البحتة لا تحتوي حروفاً عربية.
+export function isRtlGrid(grid: string[][]): boolean {
+  for (const row of grid) {
+    for (const c of row) {
+      if (/[\u0600-\u06FF]/.test(c ?? "")) return true;
+    }
+  }
+  return false;
+}
+
+// كشف غياب ترويسة الجدول: النموذج ينسخ الصفوف كما هي، وإن بدأت الصورة بصفوف
+// بيانات بلا ترويسة (كصفحات الجداول الممتدة) فإن الواجهة تعامل أول صف
+// كعناوين — ننبّه المستخدم ليوازن/يصحّح العناوين قبل التصدير.
+// دليل صف البيانات: خلية تشبه VIN (11–17 رمزاً لاتينياً/أرقام بلا I O Q)
+// أو خلية رقمية بحتة مثل 55 أو 509/4377 — عناوين الجداول كلمات لا أرقام.
+export function gridHeaderless(grid: string[][]): boolean {
+  if (grid.length < 2) return false;
+  const vinLike = /^[A-HJ-NPR-Z\d]{11,17}$/i;
+  const numLike = /^\d+([./،]\d+)?$/;
+  return grid[0].some((c) => {
+    const v = (c ?? "").trim();
+    return vinLike.test(v) || (numLike.test(v) && v.length >= 2);
+  });
 }
 
 export async function kbFewshot(field: string, wrong?: string): Promise<{

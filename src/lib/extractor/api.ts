@@ -39,6 +39,38 @@ export class PyApiError extends Error {
   }
 }
 
+/** تفاصيل خطأ مُصنَّف لأغراض قائمة الأفلاس: error_type/error_ar/attempts_detail. */
+export function extractErrorInfo(e: unknown): {
+  error: string;
+  error_ar?: string;
+  error_type?: string;
+  error_detail?: string;
+  attempts_detail?: Array<{ provider: string; error_ar: string; error_type?: string }>;
+} {
+  const error = e instanceof Error ? e.message : String(e);
+  if (e instanceof PyApiError) {
+    const payload = (e.payload ?? {}) as Record<string, unknown>;
+    const detail = typeof payload.detail === "string" ? payload.detail : undefined;
+    const raw = Array.isArray(payload.attempts_detail) ? payload.attempts_detail : [];
+    const attempts_detail = raw
+      .map((r) => r as { provider?: unknown; error_ar?: unknown; error_type?: unknown })
+      .filter((r) => typeof r.provider === "string" || typeof r.error_ar === "string")
+      .map((r) => ({
+        provider: typeof r.provider === "string" ? r.provider : "",
+        error_ar: typeof r.error_ar === "string" ? r.error_ar : (detail ?? error),
+        error_type: typeof r.error_type === "string" ? r.error_type : undefined,
+      }));
+    return {
+      error,
+      error_ar: e.errorAr ?? payload.error_ar as string | undefined,
+      error_type: e.errorType,
+      error_detail: detail,
+      attempts_detail: attempts_detail.length > 0 ? attempts_detail : undefined,
+    };
+  }
+  return { error };
+}
+
 async function pyFetch<T = Json>(path: string, options: RequestInit = {}): Promise<T> {
   const url = `${PY}/${path}`;
   let res: Response;
@@ -176,7 +208,10 @@ export async function enhance(
 
 export async function parsePdf(file: File, dpi = 300): Promise<{
   is_pdf: boolean;
-  pages: { kind: "native"; index: number; tables: string[][][] }[] | { kind: "image"; index: number; image_b64: string }[];
+  pages:
+    | { kind: "native"; index: number; tables: string[][][]; text?: string }[]
+    | { kind: "image"; index: number; image_b64: string }[]
+    | { kind: "text"; index: number; text: string; tables: [] }[];
   warning?: string;
 }> {
   const fd = new FormData();
@@ -186,7 +221,7 @@ export async function parsePdf(file: File, dpi = 300): Promise<{
 }
 
 export async function extract(args: {
-   mode: "tables" | "mechanic" | "classify" | "verify";
+   mode: "tables" | "mechanic" | "classify" | "verify" | "content";
    imagesB64: string[];
    provider: string;
    model: string;
@@ -199,12 +234,15 @@ export async function extract(args: {
    concurrency?: number;
    /** تفعيل إجماع النموذجين للنتائج المنظمة */
    consensus?: boolean;
+   /** content: true → برومبت متأني للخط اليدوي (قراءة حرفاً حرفاً + UNCERTAIN للمرجَّح) */
+   handwriting?: boolean;
 }): Promise<{ text: string; parsed?: unknown; attempts: number; model: string; elapsed_ms: number }> {
    // Merge concurrency and consensus into extra for backward compatibility
    const mergedExtra = {
      ...(args.extra || {}),
      ...(args.concurrency !== undefined ? { concurrency: args.concurrency } : {}),
      ...(args.consensus !== undefined ? { consensus: args.consensus } : {}),
+     ...(args.handwriting !== undefined ? { handwriting: args.handwriting } : {}),
    };
    return pyFetch(
      "extract",
@@ -262,6 +300,37 @@ export type ProviderQuota = {
   used?: number | null;
   exhausted: boolean;
   status: "active" | "exhausted" | "unlimited" | "unsupported" | "error";
+  /** عملة القيم (USD لبوابات new-api/OpenRouter) */
+  currency?: string;
+  /** مضيف المزود الفعلي (للتدقيق بلا كشف المفتاح) */
+  host?: string;
+  /** توضيح من الخلفية: هل السقف حقيقي أم رمزي، وهل المستهلك متاح */
+  note_ar?: string | null;
+  /**
+   * التوكنز: إجمالي المستهلك + تفصيل لكل نموذج (عدّاد التطبيق من usage في كل
+   * استجابة). remaining يبقى null إن لم تعلن البوابة سقف توكنز.
+   */
+  tokens?: {
+    since?: string | null;
+    calls: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    estimated_calls: number;
+    remaining?: number | null;
+    provider_used_tokens?: number | null;
+    remaining_note_ar?: string;
+    host?: string;
+    models: Array<{
+      model: string;
+      calls: number;
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+      estimated_calls: number;
+      last_used?: string | null;
+    }>;
+  };
   error_type?: string;
   error_ar?: string;
 };
@@ -292,7 +361,7 @@ export interface FailoverChainItem {
  * الفشل يعود PyApiError (errorType/errorAr + payload يحوي failover_log أو attempts_detail).
  */
 export async function extractWithFailover(args: {
-   mode: "tables" | "mechanic" | "classify" | "verify";
+   mode: "tables" | "mechanic" | "classify" | "verify" | "content";
    imagesB64: string[];
    chain: FailoverChainItem[];
    timeout?: number;
@@ -300,6 +369,8 @@ export async function extractWithFailover(args: {
    merge?: boolean;
    concurrency?: number;
    consensus?: boolean;
+   /** content: true → برومبت متأني للخط اليدوي (يُمرَّر لكل حلقة في السلسلة) */
+   handwriting?: boolean;
 }): Promise<{
    text: string;
    parsed?: unknown;
@@ -321,6 +392,7 @@ export async function extractWithFailover(args: {
      })),
      timeout: args.timeout ?? 120,
      merge: args.merge || undefined,
+     handwriting: args.handwriting || undefined,
    };
    if (args.concurrency !== undefined) (body as Record<string, unknown>).concurrency = args.concurrency;
    if (args.consensus !== undefined) (body as Record<string, unknown>).consensus = args.consensus;
@@ -391,8 +463,8 @@ export async function mergeRows(
 }
 
 export async function exportFile(
-  kind: "tables" | "mechanic",
-  format: "csv" | "xlsx",
+  kind: "tables" | "mechanic" | "content",
+  format: "csv" | "xlsx" | "docx" | "pdf",
   headers: string[],
   rows: string[][]
 ): Promise<void> {

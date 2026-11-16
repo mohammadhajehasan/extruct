@@ -12,17 +12,19 @@ main.py — خدمة "المستخرج الأسطوري" v7.1 (FastAPI على ا
 """
 import asyncio
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from typing import List, Optional
 
 from fastapi import FastAPI, File, Form, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from core import analyzer, audit, benchmark, consensus, enhancer, evaluator
-from core import exporter, extractor, glossary, kb, mechanic, merger
+from core import exporter, extractor, glossary, kb, mechanic, merger, modelimg
 from core import pdfio, planner, providers, tuner, verifier
 
 SERVICE = "py-extractor"
@@ -53,6 +55,9 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # كشف ترويسة اسم الملف للواجهة عبر النطاق — وإلا لا يمكن لـ fetch قراءتها
+    # (Content-Disposition ترويسة غير آمنة افتراضياً في CORS).
+    expose_headers=["Content-Disposition"],
 )
 
 _caps_cache = None
@@ -85,6 +90,17 @@ def ok(**data) -> dict:
 
 def err(message: str) -> dict:
     return {"ok": False, "error": str(message)}
+
+
+_SECRET_RE = re.compile(
+    r"(sk-[A-Za-z0-9_\-]{8,}|gsk_[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{10,}"
+    r"|Bearer\s+[A-Za-z0-9._\-]{8,}|[?&]key=[A-Za-z0-9_\-]{8,})", re.IGNORECASE)
+
+
+def safe_detail(e: BaseException, limit: int = 600) -> str:
+    """رسالة الخطأ الخام لأغراض التشخيص — مع حجب أي مفتاح عابر."""
+    text = str(e) or type(e).__name__
+    return _SECRET_RE.sub("***", text)[:limit]
 
 
 # ═══════════════ نماذج الطلبات ═══════════════
@@ -120,12 +136,15 @@ class FailoverLink(BaseModel):
 
 
 class FailoverReq(BaseModel):
-    mode: str  # tables | mechanic | classify | verify
+    mode: str  # tables | mechanic | classify | verify | content
     images_b64: List[str]
     chain: List[FailoverLink]
     timeout: float = 120
     consensus: bool = False
     concurrency: int = 3
+    merge: bool = False
+    # content: برومبت متأني للخط اليدوي (قراءة حرفاً حرفاً + UNCERTAIN للمرجَّح)
+    handwriting: bool = False
 
 
 class EnhanceReq(BaseModel):
@@ -177,8 +196,8 @@ class BenchmarkReq(BaseModel):
 
 
 class ExportReq(BaseModel):
-    kind: str = "tables"       # tables | mechanic
-    format: str = "csv"        # csv | xlsx
+    kind: str = "tables"       # tables | mechanic | content
+    format: str = "csv"        # csv | xlsx | docx | pdf
     headers: List[str] = []
     rows: List[List[str]] = []
 
@@ -202,10 +221,29 @@ class FewshotReq(BaseModel):
     wrong: Optional[str] = None
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_exception(request, exc: RequestValidationError):
+    """أخطاء التحقق 422 بالشكل الموحّد {ok,...} بدل {"detail":[...]} —
+    تُنسَّم عربياً ليقرأها المستخدم والواجهة مباشرة."""
+    parts: List[str] = []
+    for item in (exc.errors() or [])[:5]:
+        loc = ".".join(str(x) for x in item.get("loc", []) if x != "body")
+        parts.append(f"«{loc}»: {item.get('msg', 'غير صالح')}")
+    return JSONResponse(status_code=422, content={
+        "ok": False, "error": f"بيانات الطلب غير صالحة ({', '.join(parts)})",
+        "error_ar": f"بيانات الطلب غير صالحة — راجع الحقول: {', '.join(parts) or 'النموذج'}",
+        "error_type": "validation"})
+
+
 @app.exception_handler(Exception)
 async def unhandled_exception(request, exc: Exception):
+    # لا تسريب استثناء خام: safe_detail يحجب الأسرار ويقصّ التفاصيل
+    import uuid
+    rid = uuid.uuid4().hex[:8]
+    print(f"[{rid}] unhandled: {type(exc).__name__}: {safe_detail(exc)}", flush=True)
     return JSONResponse(status_code=500,
-                        content=err(f"خطأ غير متوقع: {exc}"))
+                        content=err(f"خطأ غير متوقع (مرجع {rid}) — "
+                                    f"{safe_detail(exc, 300)}"))
 
 
 # ═══════════════ GET /api/health ═══════════════
@@ -355,7 +393,8 @@ async def enhance(req: EnhanceReq):
 # ═══════════════ POST /api/pdf/parse ═══════════════
 
 @app.post("/api/pdf/parse")
-async def pdf_parse(file: UploadFile = File(...), dpi: int = Form(300)):
+async def pdf_parse(file: UploadFile = File(...),
+                    dpi: Optional[int] = Form(None)):
     t0 = time.time()
     data = await file.read()
     if not data:
@@ -366,14 +405,14 @@ async def pdf_parse(file: UploadFile = File(...), dpi: int = Form(300)):
     if len(data) > max_mb * 1024 * 1024:
         return {"ok": False, "error": f"الملف كبير ({len(data) / 1024 / 1024:.1f}MB يتجاوز {max_mb:g}MB) — قسّمه أو ارفعه بدقة أقل",
                 "error_type": "file_too_large", "error_ar": "الملف كبير — قسّمه لأجزاء أصغر أو اختر دقة أقل ثم أعد المحاولة"}
-    # نطاق الدقة المقبول من المستخدم (150-400): الباك يثبّت على سقف الأمان RENDER_MAX
-    # ويعلن القصّ في warning — لا رفض صامت ولا تجاهل لاختيار المستخدم.
-    # الملف يُرفع بدقته الأصلية دائماً؛ dpi هنا تتحكم بدقة render صفحات المسح فقط.
+    # الافتراضي من البيئة PDF_RENDER_DPI (وتحترم العقد: 200 متوازنة) —
+    # تمرير الحقل صراحةً يتجاوز بيئة الإنتاج كما في نقطة الطلب.
+    requested_dpi: Optional[int] = None
     try:
-        requested_dpi = int(dpi or 200)
+        if dpi is not None:
+            requested_dpi = max(150, min(int(dpi), 400))
     except (TypeError, ValueError):
-        requested_dpi = 200
-    requested_dpi = max(150, min(requested_dpi, 400))
+        requested_dpi = None
     try:
         parsed = await asyncio.to_thread(pdfio.parse_file, data,
                                          file.filename or "", requested_dpi)
@@ -386,14 +425,17 @@ async def pdf_parse(file: UploadFile = File(...), dpi: int = Form(300)):
     del data  # حرّر بايتات الملف بعد التحليل — لا حاجة لها في الرد
 
     # الصفحات تصل مُرمَّزة مسبقًا من pdfio (image_b64/mime) — لا مصفوفات صور
-    # تُحتجز هنا ولا تمريرة ترميز ثانية تُضاعف الذاكرة. نُزيل text من الصفحات
-    # النصية التزامًا بعقد /api/pdf/parse (tables فقط).
+    # تُحتجز هنا ولا تمريرة ترميز ثانية تُضاعف الذاكرة. نُزيل text من صفحات
+    # الجداول المدمجة (kind native) التزاماً بعقد /api/pdf/parse (tables فقط)،
+    # أما صفحات kind "text" (نص بلا جداول متجهة) فيبقى نصها — دقته 100%.
     pages = parsed["pages"]
     for p in pages:
-        if p["kind"] == "native":
+        if p.get("kind") == "native":
             p.pop("text", None)
     audit.log("pdf.parse", target=(file.filename or "")[:80],
               details={"is_pdf": parsed["is_pdf"], "pages": len(pages),
+                       "kinds": {k: sum(1 for p in pages if p.get("kind") == k)
+                                 for k in ("image", "native", "text")},
                        "requested_dpi": requested_dpi, "render_dpi": parsed.get("render_dpi"),
                        "elapsed_ms": int((time.time() - t0) * 1000)})
     out = {"ok": True, "is_pdf": parsed["is_pdf"], "pages": pages}
@@ -404,6 +446,234 @@ async def pdf_parse(file: UploadFile = File(...), dpi: int = Form(300)):
     return out
 
 
+def _do_extract(req: ExtractReq) -> dict:
+    """مزامنة داخل thread — كل مسارات mode (tables/mechanic/classify/verify/content).
+    يتحكم في: Timeout (ms), Parallelism (concurrency عبر asyncio.Semaphore)،
+    والإجماع (consensus) — دمج نتائج مصدرين بالبروتوكول (consensus_fields)."""
+    mode = req.mode
+    images = [b for b in (req.images_b64 or []) if (b or "").strip()]
+    if not images:
+        raise ValueError("images_b64 مطلوبة")
+    extra = req.extra or {}
+    timeout = float(extra.get("timeout", 120))
+    concurrency = min(max(1, int(extra.get("concurrency", 3))), 6)
+    consensus_enabled = bool(extra.get("consensus", False))
+    model = req.model or ""
+
+    if mode == "tables":
+        # دمج: جميع الصور المرفقة هي محتويات الجدول نفسه (ليست جدولًا منفصلًا لكل صورة)
+        if req.merge:
+            prompt = extractor.TABLES_MERGE_PROMPT
+            imgs = images
+        else:
+            prompt = extractor.TABLES_PROMPT
+            imgs = images[:1]
+        try:
+            text, attempts = extractor.call_vl(
+                imgs, req.provider, model, req.base_url, req.api_key,
+                prompt, timeout)
+        except extractor.ProviderError as e:
+            # خطة بديل للصفحات الطويلة (مثال: 96 سجلاً في صورة واحدة): المزود
+            # يقطع التوليد فيفشل الطلب كله. الترتيب المُجرَّب:
+            # كامل الصفحة صنف الخطأ؛ لا بأس بالخطة البديلة هذه الأنواع:
+            _et_val = getattr(e, "error_type", "")
+            _et_val = getattr(_et_val, "value", None) or str(_et_val)
+            if req.merge or len(imgs) != 1 or _et_val not in (
+                    "unknown", "network_down", "rate_limited"):
+                raise
+            def _extract_part(p_b64: str) -> str:
+                # جزء واحد؛ إن فشل: قسّمه لنصين وأخرج كل نص ثم ادمجه محلياً
+                try:
+                    ptext, _pa = extractor.call_vl(
+                        [p_b64], req.provider, model, req.base_url, req.api_key,
+                        extractor.TABLES_PART_PROMPT, max(timeout, 240.0))
+                    return ptext
+                except extractor.ProviderError:
+                    subs = extractor.split_image_vertical(p_b64)
+                    if not subs:
+                        raise
+                    sub_parts = []
+                    for sp in subs:
+                        sptext, _ = extractor.call_vl(
+                            [sp], req.provider, model, req.base_url, req.api_key,
+                            extractor.TABLES_PART_PROMPT, max(timeout, 240.0))
+                        sub_parts.append(sptext)
+                    merged = extractor.stitch_table_parts(sub_parts)
+                    if not (merged or "").strip():
+                        raise
+                    return merged
+            band_parts: List[str] = []
+            bands = extractor.split_image_bands(imgs[0], 3)
+            if bands:
+                for band in bands:
+                    band_parts.append(_extract_part(band))
+            stitched = extractor.stitch_table_parts(band_parts)
+            if not (stitched or "").strip():
+                # 3 أجزاء لم تعطِ شيئاً — جرّب نصفين (مسار قديم) قبل الاستسلام
+                halves = extractor.split_image_vertical(imgs[0])
+                if not halves:
+                    raise
+                halved_parts = []
+                for half in halves:
+                    halved_parts.append(_extract_part(half))
+                stitched = extractor.stitch_table_parts(halved_parts)
+                if not (stitched or "").strip():
+                    raise  # فشلت الخطة البديلة — يظل الخطأ الأصلي هو الجواب
+            text = stitched
+            attempts += 1
+        # إعلان النموذج الصريح «لا جدول في هذه الصورة» (تعليمة NO_TABLE).
+        # قد يكون السبب أن البوابة أسقطت المرفق (سلوك شائع في نماذج :free) أو أن
+        # الصورة صُغِّرت أكثر من اللازم (الأرقام الصغيرة تختفي) — لا أن الصفحة بلا
+        # جدول. نتحقق بإعادة الإرسال: أولاً بدقة أعلى، ثم بنسخة صغيرة (فحص الإسقاط)
+        # قبل إعلان النتيجة النهائية.
+        if extractor.is_no_table_signal(text):
+            # multi-image merge: التحقق بإعادة الإرسال لا يُفيد (المشكلة في وجود
+            # صفحة خطاب أو إسقاط مرفق) — ننتقل مباشرة للبديل الصفحي أدناه.
+            verify_variants = (
+                ("high", 1600, 86, 1.6),
+                ("small", 900, 74, 0.9),
+            ) if len(imgs) == 1 else ()
+            resolved = False
+            for label, v_edge, v_q, v_total in verify_variants:
+                trial = [b for b, _m, _meta in modelimg.prepare_images(
+                    imgs, max_edge=v_edge, quality=v_q, total_mb=v_total)]
+                verify_text, verify_attempts = extractor.call_vl(
+                    trial, req.provider, model, req.base_url, req.api_key,
+                    prompt, timeout)
+                attempts += verify_attempts
+                if (verify_text or "").strip() and not extractor.is_no_table_signal(
+                        verify_text):
+                    text = verify_text
+                    resolved = True
+                    break
+                audit.log("extract.verify", target=label, model=model,
+                          details={"result": "no_table"})
+            if not resolved:
+                # صفحة خطاب داخل طابور الدمج تُقنع النموذج بالرد NO_TABLE للمجموعة
+                # كلها (مُجرَّب: جدول+خطاب ⇒ NO_TABLE بكل الدقات). البديل الأمين:
+                # استخراج كل صفحة على حدة ببرومبت «جزء من جدول» ثم خياطة محلية
+                # (بلا اختراع صفوف) — صفحة الخطاب تُسقط نفسها بـ NO_TABLE.
+                if req.merge and len(imgs) > 1:
+                    parts: List[str] = []
+                    for one in imgs[:8]:
+                        try:
+                            ptext, pa = extractor.call_vl(
+                                [one], req.provider, model, req.base_url,
+                                req.api_key, extractor.TABLES_PART_PROMPT,
+                                max(timeout, 240.0))
+                        except extractor.ProviderError:
+                            continue
+                        attempts += pa
+                        if extractor.is_no_table_signal(ptext):
+                            continue
+                        if extractor.looks_like_table_rows(
+                                extractor.parse_csv_tolerant(ptext)):
+                            parts.append(ptext)
+                    stitched = extractor.stitch_table_parts(parts)
+                    if (stitched or "").strip():
+                        text = stitched
+                        resolved = True
+                        audit.log("extract.merge_fallback",
+                                  target="per_page", model=model,
+                                  details={"pages_used": len(parts)})
+            if not resolved:
+                raise extractor.NoTableFound(extractor.NoTableFound.error_ar)
+        rows = extractor.parse_csv_tolerant(text)
+        # 15.10.3 — فحص أدنى للمخرجات: نص بلا أي صف CSV (اعتذار/شرح) ليس نجاحاً.
+        if not rows:
+            raise ValueError("لم يُعد النموذج جدولاً بصيغة CSV — استخدم نموذج رؤية أو صورة أوضح")
+        # حكم بنيوي: صفحة خطاب/نص حر تُنتج «صفوفاً» بعمود واحد أو عمودين متفرقين —
+        # تُرفض برسالة صريحة بدل عرض شبكة وهمية تُربك المستخدم.
+        if not extractor.looks_like_table_rows(rows):
+            raise extractor.NoTableFound(extractor.NoTableFound.error_ar)
+        return {"text": text, "attempts": attempts, "parsed": rows,
+                "model": model, "audit_details": {"rows": len(rows)}}
+
+    if mode == "mechanic":
+        # 8.6 — few-shot من KB (حقن بالبرومبت فقط — لا تعديل على القيم المستخرجة)
+        fewshots: List[dict] = []
+        for fk in glossary.MECHANIC_KEYS:
+            fewshots.extend(kb.fewshot(fk, limit=1))
+        fewshots.sort(key=lambda s: int(s.get("count", 1)), reverse=True)
+        prompt = extractor.build_mechanic_prompt(fewshots[:5])
+        # مسار موحد لكل المزودات (بما فيها Z.ai — مزود عادي): كل الصور في رسالة واحدة
+        # عبر openai-compatible، ودمج/كشف تعارض الوجهين في Python عند الحاجة.
+        text, attempts = extractor.call_vl(
+            images, req.provider, model, req.base_url, req.api_key,
+            prompt, timeout)
+        obj = extractor.parse_json_tolerant(text)
+        fields = extractor.normalize_fields(
+            obj if isinstance(obj, dict) else {})
+        # 15.10.3 — فحص أدنى: نموذج أعاد شحناً فارغاً بحقول الـ13 فارغة ليست
+        # نجاحاً تُعرض للمستخدم — رفض واضح أوضح من سجل فارغ «ناجح».
+        if not any(str(v).strip() for v in fields.values() if v):
+            raise ValueError("لم يُعُد أي حقل مركبات — استخدم نموذج رؤية (VL) أو صورة أوضح")
+        raw_conf = obj.get("conflicts") if isinstance(obj, dict) else None
+        conflicts = [str(c) for c in raw_conf] if isinstance(raw_conf, list) else []
+        face_values = [{"face_index": 0, "fields": fields}]
+        audit_extra = {"faces": len(images), "conflicts": conflicts}
+        parsed = {"fields": fields, "conflicts": conflicts,
+                  "face_values": face_values}
+        return {"text": text, "attempts": attempts, "parsed": parsed,
+                "model": model, "audit_details": audit_extra}
+
+    if mode == "classify":
+        prompt = extractor.CLASSIFY_PROMPT
+        text, attempts = extractor.call_vl(
+            images[:1], req.provider, model, req.base_url, req.api_key,
+            prompt, timeout)
+        obj = extractor.parse_json_tolerant(text)
+        parsed = None
+        if isinstance(obj, dict) and obj.get("label"):
+            parsed = {"label": str(obj["label"]),
+                      "confidence": obj.get("confidence", 0)}
+            if parsed["label"] not in glossary.CLASSIFY_LABELS:
+                parsed["label"] = "unknown"
+        return {"text": text, "attempts": attempts, "parsed": parsed,
+                "model": model, "audit_details":
+                    {"label": (parsed or {}).get("label")}}
+
+    if mode == "verify":
+        prompt = verifier.build_verify_prompt(
+            extra.get("current_fields"), extra.get("current_text"))
+        text, attempts = extractor.call_vl(
+            images[:1], req.provider, model, req.base_url, req.api_key,
+            prompt, timeout)
+        parsed = verifier.parse_verify_response(text)
+        # 15.10.3 — JSON غير صالح من النموذج لا يمر كنجاح.
+        if parsed is None:
+            raise ValueError("لم يُحلَّل رد النموذج للتحقق (JSON غير صالح) — أعد المحاولة")
+        return {"text": text, "attempts": attempts, "parsed": parsed,
+                "model": model,
+                "audit_details": {"corrections":
+                    len((parsed or {}).get("corrections", {}))}}
+
+    if mode == "content":
+        # استخراج المحتوى الحر: نص حرفي كما هو (لا CSV ولا مفاتيح ثابتة).
+        # merge: كل الصور صفحات/أجزاء من نفس المستند → رسالة واحدة بترتيب الصور.
+        # handwriting: برومبت متأني للخط اليدوي — قراءة حرفاً حرفاً + تعليم
+        # الغموض بشقّه (UNCLEAR / UNCERTAIN:القيمة) بدل UNCLEAR فقط.
+        handwriting = bool((req.extra or {}).get("handwriting"))
+        if req.merge:
+            prompt = (extractor.CONTENT_MERGE_HANDWRITING_PROMPT if handwriting
+                      else extractor.CONTENT_MERGE_PROMPT)
+            imgs = images
+        else:
+            prompt = (extractor.CONTENT_HANDWRITING_PROMPT if handwriting
+                      else extractor.CONTENT_PROMPT)
+            imgs = images[:1]
+        text, attempts = extractor.call_vl(
+            imgs, req.provider, model, req.base_url, req.api_key,
+            prompt, timeout)
+        if not (text or "").strip():
+            raise ValueError("نتيجة فارغة من النموذج — أعد المحاولة أو جرّب صورة أوضح")
+        return {"text": text, "attempts": attempts, "parsed": None,
+                "model": model, "audit_details": {"chars": len(text)}}
+
+    raise ValueError(f"mode غير معروف: {mode} "
+                     "(المسموح: tables | mechanic | classify | verify | content)")
+
+
 @app.post("/api/extract")
 async def extract(req: ExtractReq):
     t0 = time.time()
@@ -411,8 +681,12 @@ async def extract(req: ExtractReq):
         res = await asyncio.to_thread(_do_extract, req)
     except extractor.ProviderError as e:  # قبل RuntimeError (فئة فرعية منها) — 15.10
         return {"ok": False, "error": str(e),
+                "detail": safe_detail(e),
                 "error_type": e.error_type.value,
-                "error_ar": providers.ERROR_TYPE_AR[e.error_type]}
+                "error_ar": providers.error_message(e.error_type, str(e))}
+    except extractor.NoTableFound as e:  # صفحة خطاب/نص حر — ليست جدولاً
+        return {"ok": False, "error": str(e), "detail": safe_detail(e),
+                "error_type": e.error_type, "error_ar": e.error_ar}
     except ValueError as e:
         return err(str(e))
     except RuntimeError as e:
@@ -420,8 +694,9 @@ async def extract(req: ExtractReq):
     except Exception as e:  # noqa: BLE001 — صنّف وأرفق error_type/error_ar (15.10.2)
         et = providers.classify_exception(e)
         return {"ok": False, "error": f"فشل الاستخراج: {e}",
+                "detail": safe_detail(e),
                 "error_type": et.value,
-                "error_ar": providers.ERROR_TYPE_AR[et]}
+                "error_ar": providers.error_message(et, str(e))}
     elapsed = int((time.time() - t0) * 1000)
     # لا يُسجَّل أي مفتاح — فقط النموذج والمحاولات والزمن
     audit.log("extract", target=req.mode, model=res["model"],
@@ -435,12 +710,6 @@ async def extract(req: ExtractReq):
 # ═══════════════ 15.10.5: POST /api/extract/failover — سلسلة التراجع ═══════════════
 # يدعم: consensus=true → التصويت على النتائج من جميع المزودات المتاحة,
 #         concurrency=N → عدد المزودات المتوازية (حد N تقييد للأمان)
-
-async def _extract_with_semaphore(req: ExtractReq, sem: asyncio.Semaphore) -> dict:
-    """تشغيل الاستخراج داخل السيمافور لضمان الحد المتوازي."""
-    async with sem:
-        return await asyncio.to_thread(_do_extract, req)
-
 
 @app.post("/api/extract/failover")
 async def extract_failover(req: FailoverReq):
@@ -456,94 +725,123 @@ async def extract_failover(req: FailoverReq):
     if not chain:
         return err("chain مطلوبة (سلسلة مزودين بالترتيب)")
 
-    # === إعداد الحد المتوازي ===
-    sem = asyncio.Semaphore(max(1, min(req.concurrency, len(chain))))
-
-    # === التحضير للمثيلات الفرعية ===
+    # === الإعداد للمثيلات الفرعية ===
+    # (وفق العقد: تنفيذ متسلسل حقيقي، لا متوازٍ — تراجع من مصدر إلى التالي)
     sub_reqs: List[tuple[ExtractReq, int]] = []  # (req, link_index)
     for i, link in enumerate(chain):
-        # تجاهل المزودات بلا API key (إلا ollama) أثناء التصويت
-        if link.provider != "ollama" and not link.api_key:
-            continue
         sub = ExtractReq(mode=req.mode, images_b64=images,
                          provider=link.provider, model=link.model or "",
                          base_url=link.base_url, api_key=link.api_key,
                          extra={"timeout": req.timeout,
-                                "concurrency": req.concurrency,
-                                "consensus": req.consensus},
+                                "concurrency": 1,
+                                "consensus": False,
+                                "handwriting": req.handwriting},
                          merge=req.merge)
         sub_reqs.append((sub, i))
 
     if not sub_reqs:
-        return err("لا توجد مزودات صالحة للتصويت (missing API keys)")
+        return err("لا توجد مزودات صالحة في السلسلة (missing API keys)")
 
-    # === التنفيذ المتوازي (بحد semaphore) ===
-    tasks: List[asyncio.Task] = []
-    for sub, idx in sub_reqs:
-        tasks.append(asyncio.create_task(_extract_with_semaphore(sub, sem)))
+    deadline = time.monotonic() + max(30.0, float(req.timeout))
 
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-
-    # === جمع النتائج ===
-    success_results: List[dict] = []
+    # === التنفيذ المتسلسل: أول نجاح يرجع فوراً ===
+    # ge/network → التالي فوراً، حد المعدل → انتظار 2s ثم التالي،
+    # مفتاح خاطئ → توقف فوراً. مع إجماع: نجمع النجاحات حتى نكمل السلسلة.
     failover_log: List[dict] = []
+    success_results: List[tuple[int, dict]] = []  # (link_index, result)
 
-    for idx, (res, (sub, link_idx)) in enumerate(zip(results, sub_reqs)):
-        if isinstance(res, Exception):
-            et = providers.classify_exception(res) if hasattr(res, "__class__") else None
-            failover_log.append({"provider": chain[link_idx].provider,
-                                 "error_type": et.value if et else "unknown",
-                                 "error_ar": providers.ERROR_TYPE_AR.get(et, "فشل") if et else "فشل",
+    for sub, link_idx in sub_reqs:
+        link = chain[link_idx]
+        if not req.consensus and success_results:
+            break  # أول نجاح في الوضع العادي يغني عن بقية السلسلة
+        if time.monotonic() >= deadline:
+            failover_log.append({"provider": link.provider,
+                                 "error_type": "deadline",
+                                 "error_ar": "انتهت المهلة الإجمالية للطلب قبل الوصول إلى هذا المزود",
+                                 "detail": "",
                                  "elapsed_ms": 0})
             continue
-        # النتيجة ناجحة
-        success_results.append(res)
+        lt0 = time.time()
+        try:
+            res = await asyncio.to_thread(_do_extract, sub)
+        except Exception as e:  # noqa: BLE001 — كل مزود معزول بخطئه
+            et = getattr(e, "error_type", None) or providers.classify_exception(e)
+            et_val = getattr(et, "value", None) or (et if isinstance(et, str) else "unknown")
+            failover_log.append({"provider": link.provider,
+                                 "error_type": et_val,
+                                 "error_ar": providers.error_message(et, str(e)) if et else safe_detail(e),
+                                 "detail": safe_detail(e),
+                                 "elapsed_ms": int((time.time() - lt0) * 1000)})
+            if et_val == "auth_invalid":
+                break  # توقف فوري بلا انتقال صامت — المفتاح الخاطئ لا يُجرب مكانه بقية السلسلة
+            if et_val == "rate_limited":
+                await asyncio.sleep(2)
+            continue
+        # النتيجة ناجحة — احفظها بفهرس حِلقتها الحقيقي (F-01/F-02)
+        success_results.append((link_idx, res))
 
-    # === التصويت (consensus) ===
+    # === النجاح الأول (بلا إجماع) ===
+    if success_results and not (req.consensus and req.mode != "tables"):
+        link_idx, res = success_results[0]
+        link = chain[link_idx]
+        audit.log("extract.failover", target=f"{req.mode} single",
+                  details={"used_provider": link.provider, "participants": 1})
+        return {"ok": True, "text": res["text"], "parsed": res.get("parsed"),
+                "attempts": res["attempts"], "model": link.model or res.get("model", ""),
+                "used_provider": link.provider, "used_model": link.model or res.get("model", ""),
+                "failover_log": failover_log, "attempts_detail": failover_log,
+                "elapsed_ms": int((time.time() - t0) * 1000)}
+
+    # === التصويت (consensus): كل صوت منسوب لمزوّده الحقيقي ===
     if req.consensus and len(success_results) >= 2 and req.mode != "tables":
         consensus_inputs: List[dict] = []
-        for r in success_results:
+        for link_idx, r in success_results:
             parsed = r.get("parsed") or {}
             if isinstance(parsed, dict) and parsed.get("fields"):
-                consensus_inputs.append({"source": chain[sub_reqs[idx][1]]["provider"] if idx < len(chain) else "unknown",
+                consensus_inputs.append({"source": chain[link_idx].provider,
                                          "fields": parsed.get("fields", {})})
             elif isinstance(parsed, dict) and parsed.get("label"):
-                consensus_inputs.append({"source": chain[sub_reqs[idx][1]]["provider"] if idx < len(chain) else "unknown",
+                consensus_inputs.append({"source": chain[link_idx].provider,
                                          "fields": {"label": str(parsed.get("label", "")),
                                                     "confidence": parsed.get("confidence", 0)}})
             else:
-                consensus_inputs.append({"source": chain[sub_reqs[idx][1]]["provider"] if idx < len(chain) else "unknown",
+                consensus_inputs.append({"source": chain[link_idx].provider,
                                          "fields": {}})
 
         voted = consensus.consensus_fields(consensus_inputs)
+        audits = [chain[i].provider for i, _ in success_results]
         audit.log("extract.failover", target=f"{req.mode} consensus",
                   details={"review_count": voted.get("review_count", 0),
                            "participants": len(success_results)})
         return {"ok": True, "text": voted["fields"] if isinstance(voted["fields"], str) else str(voted["fields"]),
                 "parsed": voted["fields"], "review_count": voted.get("review_count", 0),
-                "model": success_results[0].get("model", ""),
-                "used_provider": ", ".join([r.get("used_provider", "") for r in success_results]),
-                "failover_log": failover_log,
+                "attempts": sum(_res.get("attempts", 1) for _, _res in success_results),
+                "model": success_results[0][1].get("model", ""),
+                "used_provider": ", ".join(audits), "used_model": success_results[0][1].get("model", ""),
+                "failover_log": failover_log, "attempts_detail": failover_log,
                 "elapsed_ms": int((time.time() - t0) * 1000)}
 
-    # === بدون تصويت: أرجع أول نتيجة ناجحة ===
+    # نجاح واحد فقط مع إجماع مطلوب (لا يوجد صوتان)
     if success_results:
-        res = success_results[0]
+        link_idx, res = success_results[0]
+        link = chain[link_idx]
         audit.log("extract.failover", target=f"{req.mode} single",
-                  details={"used": 1, "participants": len(success_results)})
+                  details={"used_provider": link.provider, "participants": 1})
         return {"ok": True, "text": res["text"], "parsed": res.get("parsed"),
-                "attempts": res["attempts"], "model": res.get("model", ""),
-                "used_provider": success_results[0].get("used_provider", ""),
-                "failover_log": failover_log,
+                "attempts": res["attempts"], "model": link.model or res.get("model", ""),
+                "used_provider": link.provider, "used_model": link.model or res.get("model", ""),
+                "failover_log": failover_log, "attempts_detail": failover_log,
                 "elapsed_ms": int((time.time() - t0) * 1000)}
 
     # === جميع المزودات فشلت ===
+    n_failed = len(failover_log)
     audit.log("extract.failover", target=f"{req.mode} all_failed",
-              details={"failed_count": len(failover_log)})
+              details={"failed_count": n_failed})
     return {"ok": False, "error_type": "all_failed",
-            "error": "فشل جميع المزودات في السلسلة",
-            "error_ar": "فشل جميع المزودات في السلسلة",
-            "failover_log": failover_log}
+            "error": f"فشلت جميع مزودات السلسلة ({n_failed})",
+            "error_ar": f"فشلت جميع مزودات السلسلة ({n_failed})",
+            "failover_log": failover_log,
+            "attempts_detail": failover_log}
 
 
 # ═══════════════ POST /api/mechanic/group ═══════════════

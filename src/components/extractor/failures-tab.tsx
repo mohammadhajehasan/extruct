@@ -131,11 +131,32 @@ export function FailuresTab() {
                 </div>
 
                 <Alert variant="destructive" className="py-1.5">
-                  <AlertTitle className="text-[11px]">خطأ الاستخراج</AlertTitle>
+                  <AlertTitle className="text-[11px]">
+                    خطأ الاستخراج
+                    {f.error_type ? (
+                      <Badge variant="destructive" className="text-[9px] ms-2 align-middle">{f.error_type}</Badge>
+                    ) : null}
+                  </AlertTitle>
                   <AlertDescription className="text-[11px]">
-                    {f.error}
+                    {f.error_ar ?? f.error}
+                    {f.error_ar && f.error !== f.error_ar ? (
+                      <span className="block text-[10px] text-muted-foreground mt-0.5">{f.error}</span>
+                    ) : null}
                   </AlertDescription>
                 </Alert>
+
+                {/* تفاصيل فشل السلسلة بعد إصلاح attempts_detail (F-05) */}
+                {f.attempts_detail && f.attempts_detail.length > 0 ? (
+                  <div className="rounded-md border bg-muted/40 p-2 text-[10px] space-y-0.5">
+                    {f.attempts_detail.map((a, i) => (
+                      <div key={i} className="truncate">
+                        <span className="font-semibold">{a.provider || "?"}</span>
+                        {a.error_type ? <span className="text-muted-foreground ms-1">[{a.error_type}]</span> : null}
+                        <span className="ms-1">— {a.error_ar}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
 
                 <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
                   <Clock className="h-3 w-3" aria-hidden />

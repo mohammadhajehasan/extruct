@@ -5,8 +5,9 @@
 
 ## 0) قواعد عامة
 - خدمة Python: FastAPI على المنفذ **8000**، مجلد `mini-services/py-extractor/`.
-- الواجهة تستدعي Python **دائماً** بصيغة: `fetch('/api/<path>?XTransformPort=8000', {...})` — ممنوع ذكر المنفذ أو localhost في كود الواجهة.
-- كل الاستجابات JSON بالشكل: `{ ok: boolean, ...data | error: string }`.
+- الواجهة تستدعي Python **مباشرة** بعنوان مطلق من `NEXT_PUBLIC_PY_BASE` (الافتراضي `http://127.0.0.1:8000/api`) — لا يوجد Proxy ولا `XTransformPort` (بنية قديمة حُذفت). CORS على الخدمة يسمح بمنشئ الواجهة (3000/3001/127.0.0.1).
+- كل الاستجابات JSON بالشكل الموحد: `{ ok: boolean, ...data | { error: string, error_ar?: string, error_type?: string } }`.
+- أخطاء التحقق (422) والأخطاء غير المتوقعة (500) تمر بنفس الشكل الموحد (لا `{"detail":[...]}`)، و500 يحمل مرجعاً عشوائياً `(مرجع XXXXXXXX)` مع تسجيل التفاصيل في سجل الخدمة فقط — **لا تسريب استثناء خام ولا أسرار** (safe_detail يحجب `sk-…`/`gsk_…`/`AIza…`/`Bearer …`/`key=…`).
 - الصور تُنقل base64 **بدون** بادئة `data:image/...` (بيانات خام فقط) — الحقل اسمه `image_b64` دائماً (أو `images_b64: string[]`).
 - إعدادات المستخدم (provider/base_url/model/api_key) تُرسل من الواجهة مع كل طلب استخراج؛ الخدمة **لا تحفظ المفاتيح أبداً** في أي ملف (بند 15.6).
 - مزود خاص `"zai"` = المزود المجاني المدمج؛ خدمة Python توجّه الطلبات له إلى `http://127.0.0.1:3000/api/ai/vlm` عبر httpx.
@@ -43,6 +44,17 @@ Body: `{ providers:[{id:string, base_url:string, api_key?:string}], timeout?:num
 - فحوص متوازية (asyncio.gather) — فشل عنصر لا يُسقط البقية (يظهر داخل نتيجته network_down/unknown).
 → `{ ok:true, results:{ <id>: نفس حمولة health الفردية } }`
 
+### POST /api/providers/quota (فحص الرصيد + التوكنز لكل نموذج)
+Body: `{ base_url:string, api_key?:string, timeout?:number = 8 }`
+- OpenRouter: `GET {root}/auth/key` → remaining/limit/used بالدولار؛ وإن أعلن سقف توكنز (`remaining_tokens`/`total_tokens`) يظهر في `tokens.remaining`.
+- بوابات new-api/one-api (مثل unorouter): `{origin}/v1/dashboard/billing/subscription` (السقف بالدولار، والسنت يُقسم على 100) + `/v1/dashboard/billing/usage`.
+  السقف الرمزي الضخم (≥ 1e6 USD) يُعامَل «بلا سقف فعلي» — لا يُختلق رصيد متبقٍ.
+- `tokens`: **عدّاد التطبيق المحلي**. كل استدعاء chat.completions يحمل `usage` فيُسجَّل في `data/token_usage.jsonl` (أرقام فقط — بلا نصوص أو مفاتيح أو صور)، ويُلخَّص عند الفحص:
+  `{ since, calls, prompt_tokens, completion_tokens, total_tokens, estimated_calls, models:[{model,calls,prompt_tokens,completion_tokens,total_tokens,estimated_calls,last_used}] }`
+  البوابات أعلاه لا تعرض توكنز كل نموذج عبر مفتاح API (`/api/user/self`, `/api/log/self` ⇒ 401)، فالمصدر هو الاستجابات نفسها؛ وإن حذفت قناة حقل `usage` يُقدَّر من طول النص ويُعلَّم `estimated`.
+- المتبقي من التوكنز يبقى `null` إن لم تعلن البوابة سقفاً — مع توضيح في `tokens.remaining_note_ar` (لا تخمين).
+→ `{ ok:true, remaining, limit, used, exhausted, status:"active"|"exhausted"|"unlimited"|"unsupported"|"error", currency, host, note_ar, tokens:{…} }`
+
 ### تصنيفات الأخطاء الموحدة (15.10.2) — error_type/error_ar
 `error_type` ∈ `geo_blocked | auth_invalid | rate_limited | network_down | unknown` و`error_ar` رسالة عربية ملزمة تعرض كما هي:
 - geo_blocked: «هذا المزود غير متاح بمنطقتك حالياً — جرّب مزوداً آخر أو نموذجاً محلياً» (403/451 أو "unsupported_country")
@@ -63,45 +75,65 @@ Body: `{ image_b64:string, profile:string }`
 → `{ ok:true, image_b64:string (المحسّنة), analysis:{...}, plan:[{step, reason_ar}], profile_used, elapsed_ms }`
 
 ### POST /api/pdf/parse
-multipart/form-data: `file` + `dpi` (دقة render صفحات المسح — يختارها المستخدم: 150/200/300)
+multipart/form-data: `file` + `dpi?` (دقة render صفحات المسح — 150/200/300). **`dpi` اختياري**: الغياب يأخذ الافتراضي من البيئة `PDF_RENDER_DPI` (200).
 - الملف يُرفع بدقته الأصلية دائماً؛ `dpi` تتحكم بدقة render صفحات المسح فقط (النصية لا تتأثر).
 - المستويات: 150 سريعة (~2x أسرع من 300) / 200 متوازنة (الافتراضية) / 300 عالية الدقة للنص الصغير.
 - سقف الأمان `PDF_RENDER_MAX` (افتراضي 300): التجاوز يُثبَّت ويُعلَّن في `warning` — لا قصّ صامت.
-- تقدير ذاكرة مسبق (الدقة × الصفحات): التجاوز ⇒ `{ok:false, error_type:"file_too_large", error_ar}`
-  قبل أي render — اختر دقة أقل من الإعدادات ثم أعد الرفع.
-- مسار سريع: صفحة بلا نص = مسح يقيناً — تُrender مباشرة بلا get_drawings/find_tables.
-- PDF نصي (نص + جداول find_tables): صفحة `{kind:"native", index, tables:[[{cell}]] }` — بدقة 100% بلا نموذج.
+- تقدير ذاكرة مسبق **على الصفحات المُصيَّرة فقط** (كشف نص/جداول رخيص أولاً): التجاوز ⇒ `{ok:false, error_type:"file_too_large", error_ar}`
+  قبل أي render — اختر دقة أقل من الإعدادات ثم أعد الرفع. PDF نصي كامل يُقبل بأي دقة دون رفض.
+- كشف مراحل: صفحة بلا نص = مسح يقيناً → render. نص + رسومات متجهة ≥4 مع جداول find_tables → native.
+- PDF نصي (نص + جداول متجهة): صفحة `{kind:"native", index, tables:[[{cell}]]}` — بدقة 100% بلا نموذج.
+- PDF نصي بلا جداول متجهة: صفحة `{kind:"text", index, text:string}` — نصها كما هو، بدقة 100% بلا نموذج ولا render (يُعرض في «استخراج المحتوى» مباشرة).
 - PDF ممسوح: `{kind:"image", index, image_b64 (JPEG q88), mime:"image/jpeg"}` بالدقة المختارة.
 - تحذير دقة منخفضة إن render_dpi<200، وتحذير سقف الصفحات (`PDF_MAX_PAGES`، افتراضي 60).
 - سقف حجم الرفع (`PDF_MAX_UPLOAD_MB`، افتراضي 15): التجاوز ⇒ `file_too_large` بدل OOM ⇒ 503.
 - ملف صورة غير PDF: صفحة واحدة kind=image.
 - الرد يتضمن `render_dpi` الفعلية المستخدمة.
 - حدود Render free: يُنصح `PDF_PARSE_WORKERS=2, PDF_MAX_PAGES=25` (صفحة A4@300dpi ≈ 26MB خام).
-→ `{ ok:true, is_pdf:bool, pages:[...], render_dpi:int }`
+→ `{ ok:true, is_pdf:bool, pages:[...], warning?:string, render_dpi:int }`
 
 ### POST /api/extract
-Body: `{ mode:"tables"|"mechanic"|"classify"|"verify",
+Body: `{ mode:"tables"|"mechanic"|"classify"|"verify"|"content",
         images_b64:[string], provider:string, model:string,
-        base_url?:string, api_key?:string, extra?:object }`
-- استدعاء VL مع retry أسّي ×3 (1s,2s,4s).
+        base_url?:string, api_key?:string, merge?:bool, extra?:object }`
+- استدعاء VL مع retry أسّي ×3 (1s,2s,4s) — `extra.timeout` (ثوانٍ) يحدد موعدها النهائي للطلب.
+- `merge=true` يرسل كل الصور صفحات/أوجه مستند واحد (برومبت دمج)؛ `tables+merge` بلا خطة تقسيم بديلة (فشل قصّ المزود يتسرب كما هو).
+- فشل المزود على صفحة واحدة في `tables` (بلا merge، error_type ∈ unknown/network_down/rate_limited) يشغّل الخطة البديلة:
+  الصفحة كاملة → 3 أجزاء أفقية → كل جزء فاشل يُقسَّم نصفين — إعادة خياطة محلية بلا تصحيح، و`attempts` يزيد 1.
 - provider=="zai": httpx POST إلى `http://127.0.0.1:3000/api/ai/vlm` بـ `{image_b64, prompt, model}` (أول صورة فقط للتصنيف).
-- غير ذلك: openai SDK chat.completions مع `image_url: {"url": "data:image/png;base64,"+b64}`.
+- غير ذلك: openai SDK chat.completions مع `image_url: {"url": "data:image/jpeg;base64,"+b64}`.
+  - **تحضير الصور (`core/modelimg.py`)** قبل الإرسال: كشف الصيغة الحقيقية من البايتات، تصحيح EXIF، تسطيح الشفافية على أبيض وRGB، autocontrast لطيف للمسح الباهت فقط، تصغير الضلع الأطول (1800px افتراضياً، و**1600px عند تعدد الصور**)، إعادة ترميز JPEG بجودة 84 (86 عند التعدد)، وسقوف حجم لكل صورة (0.6MB) وللرسالة (1.6MB) — لأن بوابات `:free` تُسقط المرفقات الثقيلة وترد «لا أرى صورة». ملاحظة ميدانية (26K0185): 1200px تُنتج `NO_TABLE` زائفاً على صفحات الجداول الكثيفة، و1600px تقرأ الصفوف بدقة.
+  - **سلّم إعادة الإرسال**: إذا ردّ النموذج باعتذار «لا أرى المرفقات» تُعاد المحاولة تلقائياً بنسختين أصغر (1100px/q78 ثم 850px/q74) قبل إعلان `image_not_received`. وعند ردّ `NO_TABLE` على **صورة واحدة** يُعاد التحقق بنسختين: **أعلى دقة (1600px/q86)** — لأن التصغير يخفي أرقام الجداول — ثم نسخة صغيرة (900px/q74) لفحص «هل أسقطت البوابة المرفق؟».
+  - **`tables+merge` بديل الصفحات**: وجود صفحة خطاب/نص حر داخل مجموعة الدمج يجعل النموذج يرد `NO_TABLE` للمجموعة كلها (مُجرَّب بكل الدقات والترتيبات). عندها تُستخرج كل صفحة على حدة ببرومبت «جزء من جدول»، وصفحة الخطاب تُسقط نفسها بـ`NO_TABLE`، ثم خياطة محلية (`stitch_table_parts`) بلا اختراع صفوف — مثال 26K0185: 3 صفحات (جدولان + خطاب) ⇒ 27 صفاً.
 - البرومبتات:
-  * tables: برومبت CSV حرفي — "انسخ الجدول كما هو مكتوب تماماً بدون أي تصحيح، أعد CSV فقط بفواصل، الخلية الفارغة تبقى فارغة، غير المقروء = UNCLEAR، حافظ على النص العربي كما هو."
+  * tables: برومبت CSV حرفي — "انسخ الجدول كما هو مكتوب تماماً بدون أي تصحيح، أعد CSV فقط بفواصل، الخلية الفارغة تبقى فارغة، غير المقروء = UNCLEAR، غير المؤكد المرجَّح = UNCERTAIN:القيمة، حافظ على النص العربي كما هو."
   * mechanic: برومبت 7.4 حرفياً (JSON بالمفاتيح الـ13: vehicle_symbol, chassis_no, engine_no, engine_capacity, manufacture_date, category, plate_no, maker, model, fuel, governorate, passengers, type) — مع دمج وجهين عند توفر صورتين (اتحاد الحقول، تعارض → قيمة مع علم تعارض).
   * classify: تصنيف الصورة إلى واحدة: mechanic_card_front | mechanic_card_back | registration_statement | temp_driving_license | transfer_deed | table_document | unknown — أعد JSON `{label, confidence}`.
-  * verify: مرور ثانٍ — أعيد JSON تصحيحات لكل حقل مع confidence HIGH/MED/LOW.
+  * verify: مرور ثانٍ — أعِد JSON تصحيحات لكل حقل مع confidence HIGH/MED/LOW.
+  * content: نقل نص حر حرفي بلا CSV ولا مفاتيح ثابتة. `extra.handwriting=true` يبدّل البرومبت لنسخة الخط اليدوي: قراءة متأنية حرفاً حرفاً مع استثمار سياق السطر، والغموض بشقّيه (`UNCLEAR` و`UNCERTAIN:القيمة`) — تُمرَّر عبر `/api/extract/failover` بحقل `handwriting` كذلك.
 → `{ ok:true, text:string, parsed?:any, attempts:int, model, elapsed_ms }`
 - mechanic parsed = `{ fields:{<13 key>:string}, conflicts:[key...], face_values:[...] }`
+- حراسات المخرجات (رفض نجاح زائف ⇒ ValueError): mechanic بحقول فارغة كلها، verify برد JSON غير قابل للتحليل، tables بنص اعتذار بلا أي فاصلة (شرح/اعتذار).
+- `tables` لصفحة ليست جدولاً: البرومبت يطلب `NO_TABLE` صراحةً، ويوجد حكم بنيوي (`looks_like_table_rows`: عمودان+، عمود نمطي يغطي أغلب الصفوف، خلايا قصيرة لا فقرات) يرفض تمرير خطاب كشبكة وهمية.
+  → `{ ok:false, error_type:"no_table", error_ar:"لم يتعرّف النموذج على جدول…" }` — لا صفوف مُختلقة، والواجهة تسجّله في الأفلاس وتُظهر شارة «فشل».
 - عند فشل المزود (15.10): `{ ok:false, error:string, error_type:string, error_ar:string }` — المفتاح الخاطئ/الحظر الجغرافي يفشلان فوراً بلا استكمال retry ×3 (15.10.5).
+- error_type الموحّدة تضم كذلك: `model_unsupported | consent_required | image_not_received | context_overflow`.
+- `mode` غير معروف أو Payload ناقص (JSON غير صالح/ناقص) ⇒ 422 بالشكل الموحد `error_type:"validation"`.
 
 ### POST /api/extract/failover (15.10.5 — سلسلة التراجع)
 Body: `{ mode:"tables"|"mechanic"|"classify"|"verify", images_b64:[string],
-        chain:[{provider:string, model?:string, base_url?:string, api_key?:string}], timeout?:number = 120 }`
-- تجربة الحلقات بالترتيب (كل حلقة = استدعاء extract كامل): geo_blocked/network_down/unknown → التالي فوراً، rate_limited → انتظار 2s ثم التالي، auth_invalid → **توقف فوراً بلا انتقال صامت**.
-→ نجاح: `{ ok:true, text, parsed, attempts, model, elapsed_ms, used_provider, used_model, failover_log:[{provider, error_type, error_ar, elapsed_ms}] }`
-→ مفتاح خاطئ: `{ ok:false, error_type:"auth_invalid", error, error_ar, failover_log:[...] }`
-→ استنفاد السلسلة: `{ ok:false, error_type:"all_failed", error:"فشلت جميع مزودات السلسلة (N)", error_ar, attempts_detail:[{provider, error_type, error_ar, detail}], failover_log:[...] }` — تفصيل لكل مزود، لا رسالة عامة أبداً.
+        chain:[{provider:string, model?:string, base_url?:string, api_key?:string}],
+        timeout?:number = 120, consensus?:bool = false, concurrency?:int = 1 }`
+- **تنفيذ متسلسل حقيقي بالترتيب** (لا متوازٍ): كل حلقة = استدعاء extract كامل.
+  geo_blocked/network_down/unknown → التالي فوراً، rate_limited → انتظار 2s ثم التالي، auth_invalid → **توقف فوراً بلا انتقال صامت** — والبقية ليست تُجرَّب مكان المفتاح الخاطئ.
+- الروابط بلا `api_key` **تُجرَّب** (لا استبعاد صامت) — إن فشلت يُصنَّف خطؤها ويُعلَّم كما هو.
+- مهلة إجمالية: `deadline = الآن + max(30, timeout)` — حلقة تبدأ بعد المهلة تُسجَّل `error_type:"deadline"` لا تُجرَّب.
+- نجاح أول يكفي عندما `consensus=false` (الأركان اللاحقة لا تُستدعى إطلاقاً).
+- `consensus=true` (وmode ≠ tables): تجميع نتائج جميع الروابط الناجحة، تصويت لكل حقل `consensus.consensus_fields`، وكل صوت منسوب باسم حلقة `chain[i].provider` الحقيقي (لا مؤشر متجرّد).
+→ نجاح بلا إجماع: `{ ok:true, text, parsed, attempts, model, elapsed_ms, used_provider, used_model, failover_log, attempts_detail }`
+→ إجماع: `{ ok:true, text, parsed, review_count:int, attempts, model, used_provider:"p1, p2, …", used_model, failover_log, attempts_detail, elapsed_ms }`
+→ مفتاح خاطئ: `{ ok:false, error_type:"auth_invalid", error, error_ar, failover_log:[…], attempts_detail }`
+→ استنفاد السلسلة: `{ ok:false, error_type:"all_failed", error:"فشلت جميع مزودات السلسلة (N)", error_ar, attempts_detail:[{provider, error_type, error_ar, detail, elapsed_ms}], failover_log:[…] }` — تفصيل لكل مزود، لا رسالة عامة أبداً.
 - ValueError (سلسلة فارغة/لا صور/mode غير معروف) → `{ ok:false, error:string }` كالعادة.
 
 ### POST /api/mechanic/group
@@ -133,11 +165,17 @@ Body: `{ image_b64:string, models:[string], provider, base_url?, api_key? }`
 → `{ ok:true, results:[{model, csv, cells:int, score:float, elapsed_ms}], agreement_matrix:{ "modelA|modelB": float }, winner:string, csv_report:string }`
 
 ### POST /api/export
-Body: `{ kind:"tables"|"mechanic", format:"csv"|"xlsx",
+Body: `{ kind:"tables"|"mechanic"|"content", format:"csv"|"xlsx"|"docx"|"pdf",
         headers:[string], rows:[[string]] }`
 - CSV: `utf-8-sig`. XLSX: RTL، ترويسة fill `1F4E78` خط أبيض عريض، حدود، عرض أعمدة تلقائي، تجميد A2. kind=mechanic: ورقة موحدة + عمود الفئة والمصدر.
+- DOCX (python-docx): جدول `Table Grid` RTL (`bidiVisual`)، ترويسة بلون `1F4E78` بخط أبيض عريض تتكرر عبر الصفحات، محاذاة يمين لكل الخلايا، صفحة أفقية تلقائياً عند >8 أعمدة.
+- PDF (reportlab + خط Amiri المضمّن — رخصة OFL في `assets/fonts`): تشكيل عربي صحيح عبر `arabic_reshaper`+`bidi`، اتجاه أعمدة من اليمين، تظليل متناوب خفيف، ترويسة تتكرر عبر الصفحات، صفحة أفقية عند >6 أعمدة.
+- صيغة غير مدعومة ⇒ `{ok:false, error:"صيغة غير مدعومة: …(المسموح: csv | xlsx | docx | pdf)"}`.
+- **تحييد الصيغ** (أمني): أي خلية تبدأ `=`/`@`/Tab/CR أو `+`/`−` متبوعة بنص ⇒ CSV: بادئة `'`، XLSX: كتابة كنص صريح — DOCX/PDF لا تنفّذ صيغاً أصلاً (تُعرض كما هي).
+- الواجهة تمرر القيم بعد إزالة بادئة `UNCERTAIN:` (خلايا التدقيق لا تُصدَّر بعلاماتها — `UNCLEAR` تبقى لتظهر في الملف بحاجة تدقيق) في كل الصيغ الأربع.
+- **kind=content**: صفوف `[المصدر, المحتوى]` لنافذة «استخراج المحتوى». العلامة `UNCERTAIN` تُزال من الملف **أينما وردت** (وسط السطر أيضاً عبر `strip_uncertain_anywhere`) لا في بدايته فقط؛ `UNCLEAR` تبقى.
 Response: ملف ثنائي مباشر مع `Content-Disposition` (الواجهة تحوله Blob لتحميل).
-→ ملف: `tables_<ts>.csv|xlsx` أو `mechanic_<ts>.csv|xlsx`
+→ ملف: `tables_<ts>.csv|xlsx|docx|pdf` أو `mechanic_<ts>.csv|xlsx|docx|pdf` أو `content_<ts>.csv|xlsx|docx|pdf`
 
 ### POST /api/merge
 Body: `{ rows:[[string]], headers?:[string], mode:"boundary"|"global" }`
@@ -163,10 +201,12 @@ Body: `{ rows:[[string]], headers?:[string], mode:"boundary"|"global" }`
 5. الإعدادات: provider/base_url/api_key/model + جلب النماذج (تلقائي بعد 700ms من إدخال المفتاح + زر 🔄) + free_first + فلتر رؤيوي فقط + البروفايلات + dpi.
 
 ## 4) مخزن الواجهة (zustand) — الحالات المشتركة
-- settings: { provider:"zai", model, baseUrl, apiKey(localStorage فقط), freeFirst:true, visionOnly:false, profile:"darken_clarity", dpi:300 }
+مفتاح التخزين: `legendary-extractor-settings` ( persist، لا مفاتيح API تُرسل لأي طرف غير المزود المختار).
+- settings: { provider:"unorouter", model, baseUrl, providerKeys:{provider:apiKey} (محلي فقط), freeFirst, visionOnly, profile, dpi } + providerStatuses (فحص الصحة).
 - models: [{name, free, vision}] + fetching state
-- images: [{ id, name, dataUrl(الأصل), ops:[...] (مكدس غير إتلافي), enhancedB64?, analysis?, plan? }]
-- tableResults: [{ imageId, csv, rows, model, elapsed_ms }]
+- images: [{ id, name, dataUrl(الأصل), ops:[...] (مكدس غير إتلافي), sourceType:"file"|"pdf_page", sourceFile?, sourcePage?, native? }]
+- tableResults: [{ id, imageId, imageName, imageDataUrl, csv, rows, model, elapsed_ms }]
+- failures: [{ imageId, mode, error, error_ar?, error_type?, error_detail?, attempts_detail?:[{provider, error_ar, error_type?}], timestamp, imageDataUrl?, imageName?, faceB64s? }]
 - mechanicRecords: [{ id, category_key, category_ar, faces:[dataUrl], fields:{13}, vin_valid?, flags:{field:{confidence,reasons[]}} }]
 - reviewQueue: [{ id, scope, field, value, confidence, reasons, imageId? }]
 - benchmark: { running, results, agreement_matrix, winner }
@@ -174,6 +214,8 @@ Body: `{ rows:[[string]], headers?:[string], mode:"boundary"|"global" }`
 ## 5) ملاحظات ملزمة
 - مبدأ "انقل ولا تصحّح": لا يوجد أي تصحيح صامت للقيم المستخرجة في أي طرف.
 - مبدأ "الغموض يُعلَّم": كل قيمة غير واثقة → REVIEW ولا تُخمَّن.
+- اصطلاح خلايا الجداول (حراس دقة): `UNCLEAR` = غير مقروء إطلاقاً (أو شرطة منفردة `----`/`—` تُطبَّع إليها)، `UNCERTAIN:القيمة` = مرجَّح غير مؤكد — كلاهما يُعرض أحمر قابلاً للتحرير قبل التصدير، وتُزال بادئة `UNCERTAIN:` فقط عند التصدير/الدمج (بلا علامات في الملف النهائي).
+- **مؤشر الدقة الظاهر للمستخدم** (`src/lib/extractor/accuracy.ts`): `100 × (1 − (UNCLEAR + 0.5×UNCERTAIN) / الإجمالي)` على الوحدات غير الفارغة (خلايا جدول / أسطر نص / حقول ميكانيك). يُعرض بعلامة `≈` (شارة خضراء ≥98، كهرمانية ≥90، حمراء دونها) ويُحدَّث لحظياً عند تصحيح المستخدم. **ليس** مطابقةً مع أصل مرجعي: يقيس ما علّمه النموذج كغير مؤكد فقط، لذا قد يبالغ في التفاؤل — خصوصاً الخط اليدوي حيث قد لا يعلّم النموذج كل خطأ. التلميح يوضح ذلك صراحةً.
 - مكدس المحرر غير إتلافي: ops تُطبَّق لحظة الاستخراج فقط، الأصل سليم دائماً (canvas في الواجهة).
 - كل الأزرار أثناء العمليات الطويلة: disabled + Progress/spinner حقيقي.
 - الواجهة عربية RTL بالكامل، خط عربي (Cairo أو Tajawal)، ألوان محايدة + accent أخضر زمردي/كهرماني — ممنوع الأزرق/النيلي.

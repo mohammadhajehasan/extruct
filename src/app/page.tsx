@@ -28,6 +28,7 @@ import { ReviewTab } from "@/components/extractor/review-tab";
 import { SettingsTab } from "@/components/extractor/settings-tab";
 import { FailuresTab } from "@/components/extractor/failures-tab";
 import { UpscaleTab } from "@/components/extractor/upscale-tab";
+import { ContentTab } from "@/components/extractor/content-tab";
 import { InfoTab } from "@/components/extractor/info-tab";
 import { ContactTab } from "@/components/extractor/contact-tab";
 import { useExtractorStore } from "@/lib/extractor/store";
@@ -177,6 +178,12 @@ export default function Home() {
               <ArrowUpFromLine className="h-4 w-4" aria-hidden /> 🚀 رفع الدقة
             </TabsTrigger>
             <TabsTrigger
+              value="content"
+              className="min-h-11 gap-1.5 px-4 text-sm sm:text-base"
+            >
+              <ScanText className="h-4 w-4" aria-hidden /> 📝 استخراج المحتوى
+            </TabsTrigger>
+            <TabsTrigger
               value="benchmark"
               className="min-h-11 gap-1.5 px-4 text-sm sm:text-base"
             >
@@ -233,6 +240,9 @@ export default function Home() {
           </TabsContent>
           <TabsContent value="upscale" forceMount className="data-[state=inactive]:hidden">
             <UpscaleTab />
+          </TabsContent>
+          <TabsContent value="content" forceMount className="data-[state=inactive]:hidden">
+            <ContentTab />
           </TabsContent>
           <TabsContent value="benchmark" forceMount className="data-[state=inactive]:hidden">
             <BenchmarkTab />

@@ -146,8 +146,11 @@ export function UpscaleTab() {
     if (items.length === 0 || running) return;
     setRunning(true);
     setDone(0);
-    try {
-      await mapPool(items, 2, async (item) => {
+    let failed = 0;
+    let succeeded = 0;
+    await mapPool(items, 2, async (item) => {
+      // عزل الخطأ داخله: فشل صورة لا يُسقط بقية الدفعة ولا يوقف العدّاد
+      try {
         const b64 = await getEnhanceB64({ dataUrl: item.dataUrl, ops: [] });
         const res = await enhance(b64, profile, targetDpi);
         setItems((prev) =>
@@ -157,13 +160,21 @@ export function UpscaleTab() {
               : p
           )
         );
+        succeeded++;
+      } catch (e) {
+        failed++;
+        toast.error(
+          `فشل رفع دقة ${item.name}: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      } finally {
         setDone((d) => d + 1);
-      });
-      toast.success(`اكتمل رفع الدقة إلى ${targetDpi} — ${items.length} صورة`);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "فشل رفع الدقة");
-    } finally {
-      setRunning(false);
+      }
+    });
+    setRunning(false);
+    if (failed > 0) {
+      toast.error(`فشل ${failed} من ${items.length} — البقية (${succeeded}) مكتملة`);
+    } else if (succeeded > 0) {
+      toast.success(`اكتمل رفع الدقة إلى ${targetDpi} — ${succeeded} صورة`);
     }
   };
 

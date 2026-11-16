@@ -9,7 +9,7 @@ import io
 import os
 
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional
+from typing import List, Optional
 
 import cv2
 import fitz  # PyMuPDF
@@ -82,6 +82,45 @@ def _parse_single_page(args: tuple) -> dict:
         return _render_scan_page(i, pg, render_dpi, text=text)
 
 
+def _classify_page(pg) -> tuple:
+    """كشف مباشر رخيص (يُنفَّذ في المرحلة الأولى قبل أي render):
+    يعيد (kind, data):
+      "image"  → صفحة مسح (بلا نص) — تُصيَّر لاحقاً
+      "native" → جدول(ات) متجه(ة) — تُستخرج فوراً بدقة 100% (data = قائمة جداول)
+      "text"   → نص بلا جداول متجهة — يُعاد نصه كما هو (دقة 100%، لا render)
+    التجزئة هنا تسمح بتقدير ذاكرة الوصول العشوائي على الصفحات المُصيَّرة فقط."""
+    text = pg.get_text().strip()
+    if not text:
+        return ("image", None)
+    try:
+        has_drawings = len(pg.get_drawings()) >= 4
+    except Exception:
+        has_drawings = False
+    if has_drawings:
+        try:
+            tables = pg.find_tables().tables
+        except Exception:
+            tables = []
+        if tables:
+            native = []
+            for t in tables:
+                try:
+                    rows = t.extract()
+                    native.append([[("" if c is None else str(c)) for c in row]
+                                   for row in rows])
+                except Exception:
+                    continue
+            if native:
+                return ("native", native)
+    return ("text", text)
+
+
+def _render_single_page(args: tuple) -> dict:
+    """render صفحة مسح واحدة داخل thread pool — بلا كشف (وكُشف مسبقاً)."""
+    i, pg, render_dpi = args
+    return _render_scan_page(i, pg, render_dpi)
+
+
 def _render_scan_page(i: int, pg, render_dpi: int, text: str = "") -> dict:
     """render صفحة مسح + ترميز JPEG داخل العامل — تُحرَّر المصفوفة فوراً."""
     zoom = max(render_dpi, 72) / 72.0
@@ -123,9 +162,9 @@ def pdf_pages_from_bytes(data: bytes, dpi: int = DEFAULT_DPI) -> tuple:
     لكل صفحة PDF:
       - دقة المستخدم (dpi) تُستخدم فعلياً للـrender ضمن سقف RENDER_MAX —
         لا تجاهل صامت: التجاوز يُثبَّت ويُذكر في warning.
-      - تقدير ذاكرة مسبق: الدقة × الصفحات > السقف ⇒ ValueError برسالة عربية
-        (يحوّلها main.py لـ file_too_large) قبل أي render — لا OOM.
-      - كشف مبدئي رخيص (نص/رسومات) لتحديد النصية (جداول native) أم مسح.
+      - تقدير ذاكرة مسبق على الصفحات التي ستُصيَّر فقط (كشف نص/جداول رخيص
+        أولاً) — لا رفض لملفات مشروعة كانت تُرفض لأن التقدير القديم افترض
+        أن كل الصفحات تُصيَّر.
       - الصفحات الممسوحة فقط تُrender وتُرمَّز JPEG فوراً داخل العامل.
     يعيد: (pages, warning, render_dpi). الصفحات الممسوحة تحمل image_b64 + mime
     (لا مصفوفات BGR محتجزة).
@@ -144,28 +183,43 @@ def pdf_pages_from_bytes(data: bytes, dpi: int = DEFAULT_DPI) -> tuple:
             cap_msg = (f"الملف يحتوي {total} صفحة — عُولجت أول {limit} صفحة فقط "
                        f"لحماية الخدمة من نفاد الذاكرة (يمكن رفع الحد عبر PDF_MAX_PAGES).")
             warning = f"{warning} {cap_msg}" if warning else cap_msg
-        # تقدير مسبق قبل أي render: الدقة المختارة × الصفحات مقابل السقف.
-        est = estimate_render_bytes(limit, render_dpi)
+        # كشف مباشر رخيص لكل صفحة (نص/رسومات/جداول متجهة) — يحدد الصفحات
+        # التي ستُصيَّر فعلاً ليُحسب تقدير الذاكرة عليها فقط، لا على كل الصفحات.
+        doc_pages = [doc.load_page(i) for i in range(limit)]
+        decisions: List[tuple] = []
+        for i in range(limit):
+            kind, payload = _classify_page(doc_pages[i])
+            decisions.append((kind, payload))
+        render_count = sum(1 for k, _ in decisions if k == "image")
+        # تقدير مسبق على الصفحات المُصيَّرة فقط مقابل السقف.
+        est = estimate_render_bytes(render_count, render_dpi)
         if est > MAX_RENDER_BYTES:
             raise MemoryError(
-                f"الدقة {render_dpi} مع {limit} صفحة تحتاج ~{est / 1024 / 1024:.0f}MB "
-                f"تتجاوز سقف {MAX_RENDER_BYTES / 1024 / 1024:.0f}MB — "
+                f"الدقة {render_dpi} مع {render_count} صفحة ممسوحة تحتاج "
+                f"~{est / 1024 / 1024:.0f}MB تتجاوز سقف "
+                f"{MAX_RENDER_BYTES / 1024 / 1024:.0f}MB — "
                 f"اختر دقة أقل (150) أو قسّم الملف")
-        args = [(i, doc.load_page(i), DETECT_DPI, render_dpi) for i in range(limit)]
+        args = [(i, doc_pages[i], render_dpi) for i in range(limit)
+                if decisions[i][0] == "image"]
         results = []
         with ThreadPoolExecutor(max_workers=_PARALLEL_WORKERS) as ex:
-            for r in ex.map(_parse_single_page, args):
+            for r in ex.map(_render_single_page, args):
                 results.append(r)
-        # ترتيب النتائج حسب الفهرس
-        results.sort(key=lambda x: x["index"])
-        for r in results:
-            if r["needs_render"]:
-                out.append({"kind": "image", "index": r["index"],
+        # تجميع النواتج بترتيب الفهرس: صور المسح + الجداول المدمجة + صفحات النص
+        rendered: dict = {r["index"]: r for r in results}
+        for i in range(limit):
+            kind, payload = decisions[i]
+            if kind == "image":
+                r = rendered[i]
+                out.append({"kind": "image", "index": i,
                             "image_b64": r["image_b64"],
                             "mime": r.get("mime", "image/jpeg")})
-            else:
-                out.append({"kind": "native", "index": r["index"],
-                            "tables": r["tables"], "text": r.get("text", "")})
+            elif kind == "native":
+                out.append({"kind": "native", "index": i,
+                            "tables": payload, "text": ""})
+            else:  # text — نص PDF كما هو، لا نموذج ولا render (دقة 100%)
+                out.append({"kind": "text", "index": i,
+                            "text": payload, "tables": []})
     return out, warning, render_dpi
 
 

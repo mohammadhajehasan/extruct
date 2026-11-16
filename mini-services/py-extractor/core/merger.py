@@ -19,11 +19,14 @@ AR2LAT = {
 }
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 DIACRITICS = re.compile(r"[\u064B-\u065F\u0670\u0640]")  # تشكيل + تطويل
+# بادئة التدقيق: تُهمَل عند المقارنة فقط (القيم المُعادة تبقى كما هي).
+UNCERTAIN_PREFIX = re.compile(r"^\s*UNCERTAIN\b\s*:?\s*", re.IGNORECASE)
 
 
 def normalize_cell(text: str) -> str:
     """تطبيع خلية للمقارنة: تشكيل، أرقام عربية→لاتينية، عربي→لاتيني، صغير، فراغات."""
     s = str(text or "")
+    s = UNCERTAIN_PREFIX.sub("", s, count=1)
     s = DIACRITICS.sub("", s)
     s = s.translate(ARABIC_DIGITS)
     s = unicodedata.normalize("NFKC", s)

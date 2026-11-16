@@ -34,6 +34,7 @@ import {
   ArrowRight,
   Trash2,
   FileSpreadsheet,
+  FileText,
   Download,
   CheckCircle2,
   XCircle,
@@ -42,6 +43,7 @@ import {
 import { readFileAsDataUrl } from "./image-drop-zone";
 import { ImageQueue } from "./image-queue";
 import { useExtractorStore } from "@/lib/extractor/store";
+import type { MechanicRecord } from "@/lib/extractor/store";
 import { getEnhanceB64 } from "@/lib/extractor/imaging";
 import { mapPool } from "@/lib/extractor/pool";
 import { smartExtract, failoverNotice, showExtractError } from "@/lib/extractor/failover";
@@ -51,6 +53,7 @@ import {
   validateRecord,
   exportFile,
   b64ToDataUrl,
+  extractErrorInfo,
 } from "@/lib/extractor/api";
 import {
   MECHANIC_FIELDS,
@@ -61,12 +64,30 @@ import {
   type Confidence,
   type PdfPageImage,
 } from "@/lib/extractor/types";
+import { accuracyFromCounts } from "@/lib/extractor/accuracy";
+import { AccuracyBadge } from "./accuracy-badge";
 
 const CLASS_KEYS = Object.keys(CLASS_LABELS_AR);
 
 function sourceLabel(faces: number, method?: string): string {
   if (method === "barcode") return "باركود";
   return faces >= 2 ? "أمامي + خلفي" : "وجه واحد";
+}
+
+/** دقة سجل ميكانيك: تُحسب من ثقة الحقول (REVIEW كاملة، MED نصفاً) على القيم غير الفارغة. */
+function MechanicAccuracy({ record }: { record: MechanicRecord }) {
+  let total = 0;
+  let review = 0;
+  let med = 0;
+  for (const f of MECHANIC_FIELDS) {
+    const v = (record.fields[f.key] ?? "").trim();
+    if (!v) continue;
+    total++;
+    const c = record.flags[f.key]?.confidence;
+    if (c === "REVIEW") review++;
+    else if (c === "MED") med++;
+  }
+  return <AccuracyBadge value={accuracyFromCounts(total, review, med)} compact />;
 }
 
 export function MechanicTab() {
@@ -295,14 +316,17 @@ const addReviewItem = useExtractorStore((s) => s.addReviewItem);
           fallback: "خطأ",
           context: `فشل استخراج سجل (${g.category_ar})`,
         });
-        // حفظ الفشل في قائمة الأفلاس
+        // حفظ الفشل في قائمة الأفلاس — بالنوع والرسالة العربية وتفاصيل السلسلة
         if (g.faces && g.faces.length > 0) {
-          const errorAr = e instanceof Error ? e.message : String(e);
+          const info = extractErrorInfo(e);
           addFailure({
             imageId: `group_${gi}_${g.category_key}`,
             mode: "mechanic",
-            error: errorAr,
-            error_ar: errorAr,
+            error: info.error,
+            error_ar: info.error_ar ?? info.error,
+            error_type: info.error_type,
+            error_detail: info.error_detail,
+            attempts_detail: info.attempts_detail,
             timestamp: Date.now(),
             imageDataUrl: b64ToDataUrl(g.faces[0]),
             imageName: `${g.category_ar} (${g.faces.length} وجه)`,
@@ -339,7 +363,7 @@ const addReviewItem = useExtractorStore((s) => s.addReviewItem);
   };
 
   // ---------- تصدير الميكانيك ----------
-  const doExport = async (format: "csv" | "xlsx") => {
+  const doExport = async (format: "csv" | "xlsx" | "docx" | "pdf") => {
     if (mechanicRecords.length === 0) {
       toast.warning("لا سجلات للتصدير");
       return;
@@ -637,6 +661,14 @@ const addReviewItem = useExtractorStore((s) => s.addReviewItem);
                 {exporting === "csv" ? <Loader2 className="h-4 w-4 me-1 animate-spin" /> : <FileSpreadsheet className="h-4 w-4 me-1" />}
                 CSV
               </Button>
+              <Button variant="outline" className="min-h-11" onClick={() => doExport("docx")} disabled={exporting !== null || mechanicRecords.length === 0}>
+                {exporting === "docx" ? <Loader2 className="h-4 w-4 me-1 animate-spin" /> : <FileText className="h-4 w-4 me-1" />}
+                Word
+              </Button>
+              <Button variant="outline" className="min-h-11" onClick={() => doExport("pdf")} disabled={exporting !== null || mechanicRecords.length === 0}>
+                {exporting === "pdf" ? <Loader2 className="h-4 w-4 me-1 animate-spin" /> : <FileText className="h-4 w-4 me-1 text-destructive" />}
+                PDF
+              </Button>
               <Button
                 className="min-h-11 bg-primary hover:bg-primary/90 text-white"
                 onClick={() => doExport("xlsx")}
@@ -670,6 +702,7 @@ const addReviewItem = useExtractorStore((s) => s.addReviewItem);
                         ))}
                         <TableHead className="border-b bg-muted/60">المصدر</TableHead>
                         <TableHead className="border-b bg-muted/60">VIN</TableHead>
+                        <TableHead className="border-b bg-muted/60">دقة</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -728,6 +761,9 @@ const addReviewItem = useExtractorStore((s) => s.addReviewItem);
                                 aria-label="VIN لا يطابق خانة التحقق — راجع رقم الهيكل"
                               />
                             )}
+                          </TableCell>
+                          <TableCell className="border-b whitespace-nowrap">
+                            <MechanicAccuracy record={r} />
                           </TableCell>
                         </TableRow>
                       ))}

@@ -34,7 +34,7 @@ export interface SmartExtractResult {
  * الفشل يُرمى كما هو (PyApiError عند تصنيف الخلفية) — العرض في المستدعي.
  */
 export function smartExtract(args: {
-   mode: "tables" | "mechanic" | "classify" | "verify";
+   mode: "tables" | "mechanic" | "classify" | "verify" | "content";
    imagesB64: string[];
    timeout?: number;
    /** tables: true → جميع الصور المرفقة جدول واحد (TABLES_MERGE_PROMPT) */
@@ -43,6 +43,8 @@ export function smartExtract(args: {
    concurrency?: number;
    /** تفعيل الإجماع — يحسب فقط للتوضيح المنظم (mechanic/classify/verify) */
    consensus?: boolean;
+   /** content: true → برومبت متأني للخط اليدوي (قراءة حرفاً حرفاً + UNCERTAIN للمرجَّح) */
+   handwriting?: boolean;
  }): Promise<SmartExtractResult> {
    const { settings, providerStatuses } = useExtractorStore.getState();
    const { provider, model, baseUrl, failoverEnabled, consensusEnabled, concurrency } = settings;
@@ -65,12 +67,14 @@ export function smartExtract(args: {
        mode: args.mode, imagesB64: args.imagesB64, chain,
        timeout: args.timeout, merge: args.merge,
        concurrency: effectiveConcurrency, consensus: effectiveConsensus,
+       handwriting: args.handwriting,
      });
    }
    return extract({
      mode: args.mode, imagesB64: args.imagesB64, provider, model,
      baseUrl: baseUrl || undefined, apiKey: apiKey || undefined,
      merge: args.merge, concurrency: effectiveConcurrency, consensus: effectiveConsensus,
+     handwriting: args.handwriting,
    });
  }
 

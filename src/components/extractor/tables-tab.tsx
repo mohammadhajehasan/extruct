@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useEffect, useState } from "react";
+import { useMemo, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Button,
@@ -26,14 +26,26 @@ import {
   Merge,
   ChevronDown,
   FileSpreadsheet,
+  FileText,
+  ArrowLeftRight,
   Info,
   Zap,
   Clock,
+  AlertTriangle,
 } from "lucide-react";
 import { readFileAsDataUrl } from "./image-drop-zone";
 import { CsvGrid } from "./csv-grid";
 import { ImageQueue } from "./image-queue";
-import { useExtractorStore, parseCsvSimple } from "@/lib/extractor/store";
+import { useExtractorStore, parseCsvSimple, parseTableCsv, toCsvText, gridHeaderless } from "@/lib/extractor/store";
+import { gridAccuracy } from "@/lib/extractor/accuracy";
+import { AccuracyBadge } from "./accuracy-badge";
+import {
+  cellDisplayValue,
+  countCellMarks,
+  getCellMark,
+  stripMarkedHeaders,
+  stripMarkedRows,
+} from "@/lib/extractor/cell-marks";
 import { getExtractB64, getEnhanceB64 } from "@/lib/extractor/imaging";
 import { smartExtract, failoverNotice, showExtractError } from "@/lib/extractor/failover";
 import {
@@ -44,6 +56,7 @@ import {
   b64ToDataUrl,
   cleanCsvText,
   dataUrlToB64,
+  extractErrorInfo,
 } from "@/lib/extractor/api";
 
 export function TablesTab() {
@@ -53,14 +66,18 @@ export function TablesTab() {
   const tableResults = useExtractorStore((s) => s.tableResults);
   const addTableResult = useExtractorStore((s) => s.addTableResult);
   const removeTableResult = useExtractorStore((s) => s.removeTableResult);
+  const reverseTableColumns = useExtractorStore((s) => s.reverseTableColumns);
+  const setTableValue = useExtractorStore((s) => s.setTableValue);
+  const reviewQueue = useExtractorStore((s) => s.reviewQueue);
+  const removeReviewItem = useExtractorStore((s) => s.removeReviewItem);
    const addReviewItems = useExtractorStore((s) => s.addReviewItems);
    const addFailure = useExtractorStore((s) => s.addFailure);
+   const failures = useExtractorStore((s) => s.failures);
    const settings = useExtractorStore((s) => s.settings);
 
       const [selectedId, setSelectedId] = useState<string | null>(null);
   const [enhancingId, setEnhancingId] = useState<string | null>(null);
-  const [extractingId, setExtractingId] = useState<string | null>(null);
-  const [extractStartedAt, setExtractStartedAt] = useState<number | null>(null);
+  const [extractingId, setExtractingId] = useState<string | null>(null);  const [extractStartedAt, setExtractStartedAt] = useState<number | null>(null);
   const [tick, setTick] = useState(0);
   const [pdfParsing, setPdfParsing] = useState(false);
   const [batchTotal, setBatchTotal] = useState(0);
@@ -70,6 +87,8 @@ export function TablesTab() {
   const [exporting, setExporting] = useState<string | null>(null);
 
   const [mergeMultipleImages, setMergeMultipleImages] = useState(false);
+  // F-07 حارس الانطلاق المزدوج — ref فوري قبل تطبيق حالة disabled
+  const batchRunningRef = useRef(false);
 
   // عداد المدة: يحدّث كل ثانية طالما أن الاستخراج قيد التشغيل
   useEffect(() => {
@@ -87,6 +106,71 @@ export function TablesTab() {
   })();
 
   const selected = images.find((i) => i.id === selectedId) ?? null;
+
+  // ---------- تدقيق الخلايا ----------
+  // يجمع الخلايا المعلَّمة (UNCLEAR = غير مقروءة، UNCERTAIN:value = غير مؤكدة)
+  // في طابور التدقيق، ويُظهر الخلايا بالأحمر في الشبكة.
+  const collectMarkedCells = (
+    grid: string[][],
+    imageId: string,
+    resultId: string,
+    imageName: string
+  ): Parameters<typeof addReviewItems>[0] => {
+    const items: Parameters<typeof addReviewItems>[0] = [];
+    grid.forEach((row, ri) => {
+      row.forEach((cell, ci) => {
+        const mark = getCellMark(cell);
+        if (mark === "none") return;
+        items.push({
+          scope: "tables",
+          field: `خلية [${ri},${ci}]`,
+          label: `خلية [${ri},${ci}] — ${imageName}`,
+          value: cellDisplayValue(cell) || "UNCLEAR",
+          confidence: mark === "unclear" ? "LOW" : "MED",
+          reasons: [
+            mark === "unclear"
+              ? "خلية غير مقروءة — صحّحها قبل التصدير"
+              : "قيمة غير مؤكدة من النموذج — راجعها وصحّحها قبل التصدير",
+          ],
+          imageId,
+          resultId,
+          rowIdx: ri,
+          colIdx: ci,
+        });
+      });
+    });
+    return items;
+  };
+
+  const queueMarkedCells = (
+    grid: string[][],
+    imageId: string,
+    resultId: string,
+    imageName: string
+  ): number => {
+    const items = collectMarkedCells(grid, imageId, resultId, imageName);
+    if (items.length > 0) {
+      addReviewItems(items);
+      toast.warning(`${items.length} خلية تحتاج تدقيقاً — صُحّحها قبل التصدير`);
+    }
+    return items.length;
+  };
+
+  // تحرير مباشر داخل شبكة النتيجة: يُحدّث المخزن ويحلّ عنصر التدقيق المطابق
+  const handleCellChange = (
+    resultId: string,
+    rowIdx: number,
+    colIdx: number,
+    value: string
+  ) => {
+    setTableValue(resultId, rowIdx, colIdx, value);
+    reviewQueue
+      .filter(
+        (q) =>
+          q.resultId === resultId && q.rowIdx === rowIdx && q.colIdx === colIdx
+      )
+      .forEach((q) => removeReviewItem(q.id));
+  };
 
   // ---------- الرفع (طابور موحّد — صور متعددة + PDF بنفس الدفعة) ----------
   const onFiles = async (files: File[]) => {
@@ -128,6 +212,7 @@ export function TablesTab() {
         sourcePage: number;
       }[] = [];
       let nativeCount = 0;
+      let textPageCount = 0;
       for (const page of res.pages) {
         if (page.kind === "image") {
           imgItems.push({
@@ -137,6 +222,10 @@ export function TablesTab() {
             sourceFile: pdf.name,
             sourcePage: page.index + 1,
           });
+        } else if (page.kind === "text") {
+          // صفحة نص بلا جداول متجهة — لا جدول لإخراجه في وضع الجداول؛
+          // يُذكر ذلك للمستخدم بصراحة بدل صورة غير مفيدة.
+          textPageCount++;
         } else {
           nativeCount++;
           // صفحات PDF النصية: جداول مباشرة بدقة 100% بلا نموذج
@@ -165,6 +254,8 @@ export function TablesTab() {
       if (imgItems.length > 0) addImages(imgItems);
       if (nativeCount > 0)
         toast.success(`PDF نصي: ${nativeCount} صفحة جداول أصلية بدقة 100% — الصور الممسوحة أُضيفت للقائمة`);
+      else if (textPageCount > 0)
+        toast.info(`${pdf.name}: ${textPageCount} صفحة نصية بلا جداول متجهة — استخدم تبويب «استخراج المحتوى» لاستعادة نصها`);
       else toast.success(`PDF ممسوح: أُضيفت ${imgItems.length} صفحة كصور للاستخراج`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "فشل تحليل الـPDF");
@@ -199,45 +290,82 @@ export function TablesTab() {
   };
 
 // ---------- الاستخراج ----------
+  /**
+   * الاستخراج المدمج: **كل** صور الطابور تُرسَل كجدول واحد (لا الصور المعلقة فقط —
+   * وإلا لاستُخرج جدول الصفحة الأخيرة وحده بعد نجاح الصفحات السابقة).
+   * عند النجاح تُحذف النتائج المفردة/المدمجة السابقة لهذه الصور حتى لا تتكرر
+   * الصفوف في التصدير؛ وعند الفشل تُسجَّل في قائمة الأفلاس (لا Toast وحده).
+   */
+  const runMergedExtraction = async (opts?: { silent?: boolean; imageId?: string }) => {
+    if (images.length === 0) {
+      toast.info("لا توجد صور في الطابور");
+      return;
+    }
+    if (!opts?.silent) setExtractingId(opts?.imageId ?? images[0].id);
+    setExtractStartedAt(Date.now());
+    try {
+      const b64s = await Promise.all(images.map((item) => getExtractB64(item)));
+      const res = await smartExtract({
+        mode: "tables",
+        imagesB64: b64s,
+        merge: true,
+        timeout: Math.max(180, images.length * 120),
+        concurrency: settings.concurrency,
+        consensus: settings.consensusEnabled,
+      });
+      const grid = parseTableCsv(cleanCsvText(res.text));
+      const csv = toCsvText(grid);
+      if (!csv || csv.trim() === "-" || csv.trim() === "") {
+        throw new Error("النتيجة المستخرجة غير صالحة (نص غير CSV)");
+      }
+      const ids = new Set(images.map((i) => i.id));
+      for (const t of tableResults) {
+        if (t.imageId === "merged_all" || ids.has(t.imageId)) removeTableResult(t.id);
+      }
+      const resultId = `tbl_merged_${Date.now().toString(36)}`;
+      const label = `دمج ${images.length} صورة (جدول واحد)`;
+      addTableResult({
+        id: resultId,
+        imageId: "merged_all",
+        imageName: label,
+        imageDataUrl: images[0]?.dataUrl,
+        csv,
+        rows: grid.length,
+        model: res.model,
+        elapsed_ms: res.elapsed_ms,
+      });
+      queueMarkedCells(grid, "merged_all", resultId, label);
+      toast.success(
+        `استخراج مدمج مكتمل: ${grid.length} صف بـ${res.elapsed_ms}ms من ${images.length} صورة كجدول واحد`
+      );
+      const notice = failoverNotice(res);
+      if (notice) toast.warning(notice);
+    } catch (e) {
+      showExtractError(e, { fallback: "فشل الاستخراج المدمج" });
+      const info = extractErrorInfo(e);
+      addFailure({
+        imageId: "merged_all",
+        mode: "tables",
+        error: info.error,
+        error_ar: info.error_ar,
+        error_type: info.error_type,
+        error_detail: info.error_detail,
+        attempts_detail: info.attempts_detail,
+        timestamp: Date.now(),
+        imageDataUrl: images[0]?.dataUrl,
+        imageName: `دمج ${images.length} صورة`,
+      });
+    } finally {
+      if (!opts?.silent) setExtractingId(null);
+      setExtractStartedAt(null);
+    }
+  };
+
   // silent: داخل الدفعة المتوازية — لا يلمس extractingId (=path indicator)
   const doExtract = async (imageId: string, opts?: { silent?: boolean }) => {
-    // عند تفعيل "جميع الصور = جدول واحد": نستخرج كل الصور المعلقة كجدول واحد
+    // عند تفعيل "جميع الصور = جدول واحد": نستخرج كل صور الطابور كجدول واحد
     if (mergeMultipleImages) {
-      const pending = images.filter((i) => !tableResults.some((t) => t.imageId === i.id));
-      if (pending.length === 0) {
-        toast.info("كل الصور مستخرجة مسبقاً");
-        return;
-      }
-      if (!opts?.silent) setExtractingId(imageId);
-      setExtractStartedAt(Date.now());
-      try {
-         const b64s = await Promise.all(pending.map((item) => getExtractB64(item)));
-         const res = await smartExtract({ mode: "tables", imagesB64: b64s, merge: true, concurrency: settings.concurrency, consensus: settings.consensusEnabled });
-        const csv = cleanCsvText(res.text);
-        if (!csv || csv.trim() === "-" || csv.trim() === "") {
-          throw new Error("النتيجة المستخرجة غير valide (نص غير CSV)");
-        }
-        const grid = parseCsvSimple(csv);
-        const resultId = `tbl_merged_${Date.now().toString(36)}`;
-        addTableResult({
-          id: resultId,
-          imageId: "merged_all",
-          imageName: `دمج ${pending.length} صورة (جدول واحد)`,
-          imageDataUrl: pending[0]?.dataUrl,
-          csv,
-          rows: grid.length,
-          model: res.model,
-          elapsed_ms: res.elapsed_ms,
-        });
-        toast.success(`استخراج مدمج مكتمل: ${grid.length} صف بـ${res.elapsed_ms}ms من ${pending.length} صورة كجدول واحد`);
-        const notice = failoverNotice(res);
-        if (notice) toast.warning(notice);
-      } catch (e) {
-        showExtractError(e, { fallback: "فشل الاستخراج المدمج" });
-      } finally {
-        if (!opts?.silent) setExtractingId(null);
-        setExtractStartedAt(null);
-      }
+      await runMergedExtraction({ silent: opts?.silent, imageId });
       return;
     }
 
@@ -255,12 +383,12 @@ export function TablesTab() {
         concurrency: settings.concurrency,
         consensus: settings.consensusEnabled,
       });
-      const csv = cleanCsvText(res.text);
+      const grid = parseTableCsv(cleanCsvText(res.text));
+      const csv = toCsvText(grid);
       // تحقق من أن النتيجة ليست فارغة أو مجرد "-"
       if (!csv || csv.trim() === "-" || csv.trim() === "") {
         throw new Error("النتيجة المستخرجة غير صالحة (نص غير CSV)");
       }
-      const grid = parseCsvSimple(csv);
       const resultId = `tbl_${imageId}_${Date.now().toString(36)}`;
       addTableResult({
         id: resultId,
@@ -272,30 +400,9 @@ export function TablesTab() {
         model: res.model,
         elapsed_ms: res.elapsed_ms,
       });
-      // الغموض يُعلَّم: خلايا UNCLEAR → طابور التدقيق
-      const unclear: Parameters<typeof addReviewItems>[0] = [];
-      grid.forEach((row, ri) => {
-        row.forEach((cell, ci) => {
-          if (cell.trim().toUpperCase() === "UNCLEAR") {
-            unclear.push({
-              scope: "tables",
-              field: `خلية [${ri},${ci}]`,
-              label: `خلية [${ri},${ci}] — ${item.name}`,
-              value: cell,
-              confidence: "LOW",
-              reasons: ["خلية غير مقروءة — علّمها من التدقيق ليتعلم النظام"],
-              imageId,
-              resultId,
-              rowIdx: ri,
-              colIdx: ci,
-            });
-          }
-        });
-      });
-      if (unclear.length > 0) {
-        addReviewItems(unclear);
-        toast.warning(`${unclear.length} خلية UNCLEAR أُضيفت لطابور التدقيق`);
-      } else {
+      // الغموض يُعلَّم: خلايا UNCLEAR / UNCERTAIN → طابور التدقيق
+      const markedCount = queueMarkedCells(grid, imageId, resultId, item.name);
+      if (markedCount === 0) {
         toast.success(`استخراج مكتمل: ${grid.length} صف بـ${res.elapsed_ms}ms`);
       }
       // 15.10.5: نجاح بعد حلقات فاشلة — تنبيه التراجع التلقائي
@@ -304,26 +411,22 @@ export function TablesTab() {
 } catch (e) {
        // 15.10.2: رسالة مفصلة حسب نوع الخطأ (لا رسالة عامة)
        showExtractError(e, { fallback: "فشل الاستخراج" });
-       
-       // حفظ الفشل في قائمة الأفلاس
+
+       // حفظ الفشل في قائمة الأفلاس — بالنوع والرسالة العربية وتفاصيل السلسلة
        if (item) {
-         const errorAr = e instanceof Error ? e.message : String(e);
-         // استخراج رسالة عربية أكثر تفصيلاً إذا كان خطأ مصنف
-         let errorDetailAr: string | undefined;
-         if (e instanceof Error && e.name === "PyApiError") {
-           // This is a PyApiError, try to get error_ar from it
-           // We'll use the generic message for now, could be enhanced
-           errorDetailAr = errorAr;
+         const info = extractErrorInfo(e);
+         addFailure({
+             imageId: imageId,
+             mode: "tables",
+             error: info.error,
+             error_ar: info.error_ar,
+             error_type: info.error_type,
+             error_detail: info.error_detail,
+             attempts_detail: info.attempts_detail,
+             timestamp: Date.now()
+           });
          }
-addFailure({
-            imageId: imageId,
-            mode: "tables",
-            error: errorAr,
-            error_ar: errorDetailAr,
-            timestamp: Date.now()
-          });
-        }
-      } finally {
+       } finally {
         if (!opts?.silent) setExtractingId(null);
         setExtractStartedAt(null);
       }
@@ -333,46 +436,34 @@ addFailure({
   // When mergeMultipleImages is enabled, ALL images are extracted as one table.
   // Otherwise, images are grouped by sourceFile — each file produces one table.
   const extractAll = async () => {
-    const pending = images.filter((i) => !tableResults.some((t) => t.imageId === i.id));
-    if (pending.length === 0) {
-      toast.info("كل الصور مستخرجة مسبقاً");
-      return;
+    // F-07 حارس الانطلاق المزدوج: ref فوري (الحالة تُطبَّق بعد الرندر — نقرتان
+    // متتاليتان سريعتان تنشآن دفعتين متزامنتين). disabled وحده لا يكفي.
+    if (batchRunningRef.current) return;
+    batchRunningRef.current = true;
+    try {
+      await runExtraction();
+    } finally {
+      batchRunningRef.current = false;
     }
+  };
 
+  const runExtraction = async () => {
     if (mergeMultipleImages) {
       // جميع الصور المرفقة = جدول واحد (TABLES_MERGE_PROMPT)
       setBatchTotal(1);
       setBatchDone(0);
-      setExtractStartedAt(Date.now());
       try {
-         const b64s = await Promise.all(pending.map((item) => getExtractB64(item)));
-         const res = await smartExtract({ mode: "tables", imagesB64: b64s, merge: true, concurrency: settings.concurrency, consensus: settings.consensusEnabled });
-        const csv = cleanCsvText(res.text);
-        if (!csv || csv.trim() === "-" || csv.trim() === "") {
-          throw new Error("النتيجة المستخرجة غير صالح (نص غير CSV)");
-        }
-        const grid = parseCsvSimple(csv);
-        const resultId = `tbl_merged_${Date.now().toString(36)}`;
-        addTableResult({
-          id: resultId,
-          imageId: "merged_all",
-          imageName: `دمج ${pending.length} صورة (جدول واحد)`,
-          imageDataUrl: pending[0]?.dataUrl,
-          csv,
-          rows: grid.length,
-          model: res.model,
-          elapsed_ms: res.elapsed_ms,
-        });
-        toast.success(`استخراج مدمج مكتمل: ${grid.length} صف بـ${res.elapsed_ms}ms من ${pending.length} صورة كجدول واحد`);
-        const notice = failoverNotice(res);
-        if (notice) toast.warning(notice);
-      } catch (e) {
-        showExtractError(e, { fallback: "فشل الاستخراج المدمج" });
+        await runMergedExtraction({ silent: true });
       } finally {
         setBatchTotal(0);
         setBatchDone(0);
-        setExtractStartedAt(null);
       }
+      return;
+    }
+
+    const pending = images.filter((i) => !tableResults.some((t) => t.imageId === i.id));
+    if (pending.length === 0) {
+      toast.info("كل الصور مستخرجة مسبقاً");
       return;
     }
 
@@ -387,9 +478,9 @@ addFailure({
       try {
         const b64 = await getExtractB64(item);
         const res = await smartExtract({ mode: "tables", imagesB64: [b64], merge: false, concurrency: settings.concurrency, consensus: settings.consensusEnabled });
-        const csv = cleanCsvText(res.text);
+        const grid = parseTableCsv(cleanCsvText(res.text));
+        const csv = toCsvText(grid);
         if (!csv || csv.trim() === "-" || csv.trim() === "") continue;
-        const grid = parseCsvSimple(csv);
         const resultId = `tbl_${item.id}_${Date.now().toString(36)}`;
         addTableResult({
           id: resultId,
@@ -401,8 +492,23 @@ addFailure({
           model: res.model,
           elapsed_ms: res.elapsed_ms,
         });
+        queueMarkedCells(grid, item.id, resultId, item.name);
       } catch (e) {
         showExtractError(e, { fallback: "فشل الاستخراج" });
+        // فشل عنصر الدفعة يُسجَّل في الأفلاس أيضاً — لا يبقى Toast وحده
+        const info = extractErrorInfo(e);
+        addFailure({
+          imageId: item.id,
+          mode: "tables",
+          error: info.error,
+          error_ar: info.error_ar,
+          error_type: info.error_type,
+          error_detail: info.error_detail,
+          attempts_detail: info.attempts_detail,
+          timestamp: Date.now(),
+          imageDataUrl: item.dataUrl,
+          imageName: item.name,
+        });
       }
       setBatchDone((d) => d + 1);
     }
@@ -412,22 +518,69 @@ addFailure({
 
   // ---------- الدمج والتصدير ----------
   const allRowsData = useMemo(() => {
+    const cell = (v: unknown) => (v == null ? "" : String(v));
+
+    // 1) بناء الترويسة الموحّدة بأول ظهور. الاسم المكرر داخل الجدول الواحد
+    //    يُعطى لاحقة (2)(3)... حتى تبقى الأعمدة مميّزة بلا فقدان بيانات،
+    //    دون إضافة عمود فارغ لباقي الجداول.
     const headers: string[] = [];
-    const rows: string[][] = [];
+    const headerIndex = new Map<string, number>();
+    const tables: { grid: string[][]; colKey: string[] }[] = [];
+
     for (const t of tableResults) {
       const grid = parseCsvSimple(t.csv);
       if (grid.length === 0) continue;
-      const head = grid[0];
-      head.forEach((h) => {
-        if (!headers.includes(h)) headers.push(h);
+      const head = grid[0].map((raw) => cellDisplayValue(cell(raw)));
+      const occ = new Map<string, number>();
+      const colKey = head.map((h) => {
+        const n = occ.get(h) ?? 0;
+        occ.set(h, n + 1);
+        return n === 0 ? h : `${h} (${n + 1})`;
       });
+      for (const key of colKey) {
+        if (!headerIndex.has(key)) {
+          headerIndex.set(key, headers.length);
+          headers.push(key);
+        }
+      }
+      tables.push({ grid, colKey });
+    }
+
+    // 2) إسقاط صفوف كل جدول على الترويسة الموحّدة **بالاسم** لا بالموضع.
+    //    اختلاف ترتيب الأعمدة أو عددها بين الصور لا يخلط القيم، وكل صف
+    //    بطول الترويسة نفسه (ملف Excel منتظم). تُبنى الصفوف بعد اكتمال الترويسة.
+    const rows: string[][] = [];
+    for (const { grid, colKey } of tables) {
       for (let ri = 1; ri < grid.length; ri++) {
-        const row = head.map((_, ci) => grid[ri][ci] ?? "");
-        rows.push(row);
+        const out: string[] = new Array(headers.length).fill("");
+        for (let ci = 0; ci < colKey.length; ci++) {
+          const u = headerIndex.get(colKey[ci]);
+          if (u !== undefined) out[u] = cell(grid[ri][ci]);
+        }
+        rows.push(out);
       }
     }
     return { headers, rows };
   }, [tableResults]);
+
+  // أي تغيير في النتائج يُبطل دمجًا سابقًا حتى لا يُصدَّر جدول قديم غير محدَّث
+  useEffect(() => {
+    setMerged(null);
+  }, [tableResults]);
+
+  // البيانات الفعلية التي ستُصدَّر (المدمجة إن وُجدت) + إحصاء الخلايا المعلَّمة
+  const exportPreview = useMemo(
+    () => ({
+      headers: merged?.headers ?? allRowsData.headers,
+      rows: merged?.rows ?? allRowsData.rows,
+    }),
+    [merged, allRowsData]
+  );
+
+  const markedSummary = useMemo(
+    () => countCellMarks(exportPreview.rows),
+    [exportPreview]
+  );
 
   const doMerge = async () => {
     if (allRowsData.rows.length === 0) {
@@ -436,7 +589,10 @@ addFailure({
     }
     setMerging(true);
     try {
-      const res = await mergeRows(allRowsData.rows, allRowsData.headers, "boundary");
+      // دمج نتائج عدة صور: إزالة التكرار عبر كل الصفوف (global) لأن التكرار
+      // بين الصور ليس متلاصقًا بالضرورة. لنتيجة واحدة نكتفي بالمتلاصق (boundary).
+      const mode = tableResults.length > 1 ? "global" : "boundary";
+      const res = await mergeRows(allRowsData.rows, allRowsData.headers, mode);
       setMerged({ headers: allRowsData.headers, rows: res.rows, removed: res.removed });
       toast.success(`تم الدمج — أُزيل ${res.removed} صف مكرر`);
     } catch (e) {
@@ -446,17 +602,28 @@ addFailure({
     }
   };
 
-  const doExport = async (format: "csv" | "xlsx") => {
-    const headers = merged?.headers ?? allRowsData.headers;
-    const rows = merged?.rows ?? allRowsData.rows;
-    if (rows.length === 0) {
+  const doExport = async (format: "csv" | "xlsx" | "docx" | "pdf") => {
+    const rawHeaders = exportPreview.headers;
+    const rawRows = exportPreview.rows;
+    if (rawRows.length === 0) {
       toast.warning("لا بيانات للتصدير — استخرج جداول أولاً");
       return;
     }
+    // عدّ الخلايا المعلَّمة قبل التنظيف لإبلاغ المستخدم بما قد يحتاج مراجعة
+    const remaining = countCellMarks(rawRows).total;
+    // إزالة بادئة UNCERTAIN من الملف النهائي — يخرج الملف نظيفاً
+    // (الترتيب المخزَّن منطقي بالفعل: العمود الأول هو أقصى يمين الجدول الأصلي)
+    const headers = stripMarkedHeaders(rawHeaders);
+    const rows = stripMarkedRows(rawRows);
     setExporting(format);
     try {
       await exportFile("tables", format, headers, rows);
       toast.success(`بدأ تنزيل ملف ${format.toUpperCase()}`);
+      if (remaining > 0) {
+        toast.warning(
+          `يوجد ${remaining} قيمة غير مؤكدة صُدّرت كما هي — راجع الخلايا الحمراء لتحسين الدقة`
+        );
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "فشل التصدير");
     } finally {
@@ -475,6 +642,55 @@ addFailure({
 
   const rowsCount = (csv: string) => Math.max(0, parseCsvSimple(csv).length - 1);
 
+  // عدد الصور بلا نتيجة + منها الفاشلة سابقاً (لصياغة زر الاستخراج بوضوح)
+  const remainingCount = images.filter(
+    (i) => !tableResults.some((t) => t.imageId === i.id)
+  ).length;
+  const failedRemaining = images.filter(
+    (i) =>
+      !tableResults.some((t) => t.imageId === i.id) &&
+      failures.some((f) => f.mode === "tables" && f.imageId === i.id)
+  ).length;
+  const extractAllLabel = mergeMultipleImages
+    ? `استخراج مدمج (${images.length} صورة)`
+    : remainingCount === 0
+      ? "إعادة استخراج الكل"
+      : failedRemaining === remainingCount && failedRemaining > 0
+        ? `إعادة محاولة الصفحات الفاشلة (${remainingCount})`
+        : `استخراج الكل (${remainingCount} متبقية)`;
+
+  // شارة حالة لكل صورة في الطابور: مستخرج (له نتيجة) أو فشل (له سجل في الأفلاس)
+  // — كانت الصفحة الفاشلة تبدو كأنها «متبقية» بلا سبب ظاهر.
+  const queueBadge = (img: { id: string }) => {
+    const done =
+      tableResults.some((t) => t.imageId === img.id) ||
+      (mergeMultipleImages && tableResults.some((t) => t.imageId === "merged_all"));
+    if (done) {
+      return (
+        <Badge
+          variant="outline"
+          className="text-[9px] px-1 py-0 border-emerald-500/50 text-emerald-600"
+          title="تم استخراج جدول لهذه الصورة"
+        >
+          مستخرج ✓
+        </Badge>
+      );
+    }
+    const failed = failures.find((f) => f.mode === "tables" && f.imageId === img.id);
+    if (failed) {
+      return (
+        <Badge
+          variant="outline"
+          className="text-[9px] px-1 py-0 border-destructive/50 text-destructive"
+          title={failed.error_ar || failed.error || "فشل الاستخراج"}
+        >
+          فشل ⚠
+        </Badge>
+      );
+    }
+    return null;
+  };
+
   return (
     <div className="space-y-4">
       {/* 1+2) طابور الإدخال الموحّد (15.8.1→15.8.5) — نفس المكوّن مع الميكانيك */}
@@ -484,6 +700,7 @@ addFailure({
         busyText="جارٍ تحليل الـPDF (النصية تُستخرج فوراً بدقة 100% والممسوحة تُرمَّز بدقة 200)…"
         dropHint="عدة صور + PDF بنفس الدفعة — صفحات PDF النصية تُستخرج مباشرة بدقة 100% والممسوحة تُضاف للطابور"
         title="طابور صور الجداول"
+        badge={queueBadge}
         selectedId={selectedId}
         onSelect={(id) => setSelectedId(id || null)}
         headerRight={
@@ -531,7 +748,7 @@ addFailure({
               ) : (
                 <Zap className="h-4 w-4 me-1" />
               )}
-              استخراج الكل ({images.filter((i) => !tableResults.some((t) => t.imageId === i.id)).length} متبقية)
+              {extractAllLabel}
             </Button>
           </div>
         }
@@ -629,7 +846,12 @@ addFailure({
       {/* 4) النتائج */}
       {tableResults.length > 0 && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {tableResults.map((t) => (
+          {tableResults.map((t) => {
+            const grid = parseCsvSimple(t.csv);
+            const marks = countCellMarks(grid);
+            const headerless = gridHeaderless(grid);
+            const accuracy = gridAccuracy(grid);
+            return (
             <Card key={t.id}>
               <CardContent className="p-4 space-y-3">
                 <div className="flex items-center justify-between flex-wrap gap-2">
@@ -658,9 +880,32 @@ addFailure({
                       <span className="text-xs text-muted-foreground">
                         {rowsCount(t.csv)} صف • {(t.elapsed_ms / 1000).toFixed(1)} ث
                       </span>
+                      {marks.total > 0 && (
+                        <Badge className="bg-destructive/15 text-destructive border border-destructive/40 text-xs">
+                          <AlertTriangle className="h-3 w-3 me-1" />
+                          {marks.total} تحتاج تدقيق
+                        </Badge>
+                      )}
+                      {headerless && (
+                        <Badge className="bg-amber-500/15 text-amber-600 border border-amber-500/40 text-xs">
+                          <AlertTriangle className="h-3 w-3 me-1" />
+                          لا ترويسة — الصف الأول عُومل كعناوين، صحّحها بالنقر
+                        </Badge>
+                      )}
+                      <AccuracyBadge value={accuracy} />
                     </div>
                   </div>
                   <div className="flex gap-1">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-9 w-9"
+                      aria-label="عكس الأعمدة"
+                      title="عكس ترتيب الأعمدة — إن ظهر الجدول معكوساً عن الصورة انقر هذا الزر"
+                      onClick={() => reverseTableColumns(t.id)}
+                    >
+                      <ArrowLeftRight className="h-4 w-4" />
+                    </Button>
                     <Button
                       variant="ghost"
                       size="icon"
@@ -681,10 +926,23 @@ addFailure({
                     </Button>
                   </div>
                 </div>
-                <CsvGrid csv={t.csv} maxHeight="max-h-80" />
+                <CsvGrid
+                  csv={t.csv}
+                  maxHeight="max-h-80"
+                  editable
+                  onCellChange={(rowIdx, colIdx, value) =>
+                    handleCellChange(t.id, rowIdx, colIdx, value)
+                  }
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  انقر أي خلية لتعديلها — الخلايا{" "}
+                  <span className="font-semibold text-destructive">الحمراء</span> قيم غير
+                  مؤكدة أو غير مقروءة، صحّحها قبل التصدير (Enter للحفظ، Esc للإلغاء).
+                </p>
               </CardContent>
             </Card>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -701,6 +959,12 @@ addFailure({
                 </Badge>
               )}
             </Button>
+            {markedSummary.total > 0 && (
+              <Badge className="bg-destructive/15 text-destructive border border-destructive/40">
+                <AlertTriangle className="h-3.5 w-3.5 me-1" />
+                {markedSummary.total} قيمة تحتاج تدقيق
+              </Badge>
+            )}
             <div className="grow" />
             <Button
               variant="outline"
@@ -714,6 +978,32 @@ addFailure({
                 <FileSpreadsheet className="h-4 w-4 me-1" />
               )}
               تصدير CSV
+            </Button>
+            <Button
+              variant="outline"
+              className="min-h-11"
+              onClick={() => doExport("docx")}
+              disabled={exporting !== null}
+            >
+              {exporting === "docx" ? (
+                <Loader2 className="h-4 w-4 me-1 animate-spin" />
+              ) : (
+                <FileText className="h-4 w-4 me-1" />
+              )}
+              تصدير Word
+            </Button>
+            <Button
+              variant="outline"
+              className="min-h-11"
+              onClick={() => doExport("pdf")}
+              disabled={exporting !== null}
+            >
+              {exporting === "pdf" ? (
+                <Loader2 className="h-4 w-4 me-1 animate-spin" />
+              ) : (
+                <FileText className="h-4 w-4 me-1 text-destructive" />
+              )}
+              تصدير PDF
             </Button>
             <Button
               className="min-h-11 bg-primary hover:bg-primary/90 text-white"

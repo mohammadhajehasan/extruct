@@ -176,8 +176,9 @@ export function ReviewTab() {
             <Inbox className="h-10 w-10 mx-auto text-muted-foreground" />
             <p className="font-semibold">الطابور فارغ — لا عناصر مراجعة</p>
             <p className="text-xs text-muted-foreground">
-              تُضاف الخلايا الغامضة (UNCLEAR) تلقائياً بعد استخراج الجداول، وخلايا REVIEW/MED في الميكانيك
-              بالنقر عليها في جدول السجلات.
+              تُضاف الخلايا الغامضة (UNCLEAR = غير مقروءة، UNCERTAIN = غير مؤكدة) تلقائياً
+              بعد استخراج الجداول، وخلايا REVIEW/MED في الميكانيك بالنقر عليها في جدول
+              السجلات. صحّحها هنا أو مباشرة بالنقر على الخلية الحمراء في تبويب الجداول.
             </p>
           </CardContent>
         </Card>

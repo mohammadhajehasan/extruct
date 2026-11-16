@@ -6,11 +6,14 @@ core/providers.py — جلب ديناميكي للنماذج بالمفتاح + 
 المصدر: الخطة الحاكمة v7.1 — 3.1 + 15.10 + عقد API (/api/providers/models, /api/providers/health).
 """
 from enum import Enum
-from typing import Optional
+import re
+from typing import Any, Optional
 from urllib.parse import urlsplit
 
 import httpx
 import openai
+
+from core import usage as token_usage
 
 # روابط المجانية الدائمة (الخطة 3.1)
 ALWAYS_FREE_URLS = ("http://localhost:11434/v1", "https://api.groq.com/openai/v1")
@@ -29,6 +32,14 @@ ENDPOINT_SUFFIXES = (
 VISION_HINTS = ("vl", "vision", "gemini", "gpt-4o", "gpt-4.1", "pixtral",
                 "llava", "minicpm", "internvl", "molmo", "claude-3",
                 "glm-4.5v", "glm-4v", "glm-4.1v", "glm-4.6v")
+
+# نماذج ليست محادثة/رؤية رغم مطابقتها لإشارة رؤيوية (مثل gemini-embedding-001)
+# — تُستبعد من قوائم الرؤية ومن الاقتراح التلقائي لأنها لا تقبل /chat/completions.
+NON_CHAT_HINTS = (
+    "embedding", "embed-", "-embed", "tts", "whisper", "transcribe",
+    "audio", "speech", "rerank", "moderation", "dall-e", "stable-diffusion",
+    "flux", "midjourney", "veo-", "sora", "image", "imagen",
+)
 
 # القائمة الاحتياطية المدمجة عند فشل الجلب (عقد API — source:"fallback")
 FALLBACK_MODELS = [
@@ -88,8 +99,16 @@ def _is_free(name: str, meta, url: str) -> bool:
     return False
 
 
+def _is_non_chat(name: str) -> bool:
+    """نموذج غير محادثة (تضمين/صوت/توليد صور) لا يصلح للاستخراج."""
+    n = (name or "").lower()
+    return any(h in n for h in NON_CHAT_HINTS)
+
+
 def _is_vision(name: str) -> bool:
     n = (name or "").lower()
+    if _is_non_chat(n):
+        return False
     return any(h in n for h in VISION_HINTS)
 
 
@@ -125,6 +144,12 @@ class ProviderErrorType(Enum):
     AUTH_INVALID = "auth_invalid"   # 401 مفتاح خاطئ/منتهي
     RATE_LIMITED = "rate_limited"   # 429
     NETWORK_DOWN = "network_down"   # timeout/DNS/اتصال مقطوع
+    # 403 مع consent_required: المزود يطلب موافقة إقليمية لمرة واحدة (Unorouter وغيره)
+    CONSENT_REQUIRED = "consent_required"
+    # 404/400: اسم نموذج غير محادثة (تضمين/صور) أو غير مدعوم على /chat/completions
+    MODEL_UNSUPPORTED = "model_unsupported"
+    # الرد نص اعتذار «لا أرى مرفقات» — بوابة/نموذج تجاهل الصور المرفقة
+    IMAGE_NOT_RECEIVED = "image_not_received"
     UNKNOWN      = "unknown"
 
 
@@ -138,6 +163,12 @@ ERROR_TYPE_AR = {
         "🟠 تجاوزت حد معدل الطلبات أو الحصة المتاحة لدى المزود (429/402) — انتظر قليلاً، أو غيّر النموذج، أو أضف رصيداً ثم أعد المحاولة",
     ProviderErrorType.NETWORK_DOWN:
         "تعذر الوصول إلى المزود (مهلة أو اتصال مقطوع) — تحقق من الشبكة أو الرابط",
+    ProviderErrorType.CONSENT_REQUIRED:
+        "🟡 يطلب المزود موافقة إقليمية لمرة واحدة على هذا النموذج — افتح رابط الموافقة من التفاصيل ووافق، ثم أعد المحاولة",
+    ProviderErrorType.MODEL_UNSUPPORTED:
+        "النموذج المحدد لا يدعم المحادثة/الرؤية (قد يكون نموذج تضمين أو صور) — اختر نموذج رؤية من القائمة",
+    ProviderErrorType.IMAGE_NOT_RECEIVED:
+        "🟠 لم يتلقَّ النموذج الصور المرفقة (ردّ اعتذاراً بلا CSV) — بعض نماذج :free تجاهل المرفقات؛ اختر نموذج رؤية موثوق مثل qwen2.5-vl-72b-instruct:free",
     ProviderErrorType.UNKNOWN:
         "فشل غير متوقع لدى المزود",
 }
@@ -161,6 +192,28 @@ _RATE_TEXT_PATTERNS = (
     "insufficient credits",
     "monthly limit",
 )
+# موافقة إقليمية لمرة واحدة — ترجع 403 مع consent_required (Unorouter)
+# يجب فحصها قبل قاعدة 403 → GEO_BLOCKED وإلا ظهرت رسالة حظر جغرافي مضللة.
+_CONSENT_TEXT_PATTERNS = ("consent_required", "needs your consent")
+# نموذج لا يقبل /chat/completions (تضمين/صور/صوت) — 404 أو 400 بنص صريح
+_UNSUPPORTED_TEXT_PATTERNS = (
+    "cannot be called from the chat completions endpoint",
+    "not a chat model",
+    "does not support chat",
+    "unsupported model",
+    "model_not_found",
+    "no such model",
+)
+
+
+def error_message(et: ProviderErrorType, text: str = "") -> str:
+    """رسالة عربية مصنّفة + تفصيل مفيد (رابط الموافقة لنوع CONSENT_REQUIRED)."""
+    base = ERROR_TYPE_AR.get(et, ERROR_TYPE_AR[ProviderErrorType.UNKNOWN])
+    if et == ProviderErrorType.CONSENT_REQUIRED:
+        m = re.search(r"https?://[^\s\"'<>)]+", text or "")
+        if m:
+            return f"{base}\nرابط الموافقة: {m.group(0).rstrip('.,;')}"
+    return base
 
 
 def classify_provider_error(status_code, text: str = "") -> ProviderErrorType:
@@ -169,6 +222,12 @@ def classify_provider_error(status_code, text: str = "") -> ProviderErrorType:
     Google ترجع 400 "User location is not supported" بدل 403 — نفس الحظر الجغرافي.
     """
     low = (text or "").lower()
+    # 1) الموافقة الإقليمية قبل قاعدة 403 (وإلا صُنِّفت حظراً جغرافياً خطأً)
+    if any(p in low for p in _CONSENT_TEXT_PATTERNS):
+        return ProviderErrorType.CONSENT_REQUIRED
+    # 2) نموذج غير مدعوم على /chat/completions (تضمين/صور) — قبل 403/404
+    if any(p in low for p in _UNSUPPORTED_TEXT_PATTERNS):
+        return ProviderErrorType.MODEL_UNSUPPORTED
     if status_code in (403, 451) or any(p in low for p in _GEO_TEXT_PATTERNS):
         return ProviderErrorType.GEO_BLOCKED
     if status_code == 401:
@@ -186,6 +245,10 @@ def classify_exception(e: BaseException) -> ProviderErrorType:
     ثم أخطاء الشبكة، ثم رمز الحالة إن وُجد، وإلا UNKNOWN."""
     text = str(e) or ""
     low = text.lower()
+    if any(p in low for p in _CONSENT_TEXT_PATTERNS):
+        return ProviderErrorType.CONSENT_REQUIRED
+    if any(p in low for p in _UNSUPPORTED_TEXT_PATTERNS):
+        return ProviderErrorType.MODEL_UNSUPPORTED
     if any(p in low for p in _GEO_TEXT_PATTERNS):
         return ProviderErrorType.GEO_BLOCKED
     if any(p in low for p in _RATE_TEXT_PATTERNS):
@@ -250,7 +313,7 @@ def ping_provider(base_url: str, api_key: Optional[str] = None,
         else:
             et = classify_provider_error(resp.status_code, resp.text)
             out["error_type"] = et.value
-            out["error_ar"] = ERROR_TYPE_AR[et]
+            out["error_ar"] = error_message(et, resp.text)
         return out
     except (httpx.TimeoutException, httpx.NetworkError):
         et = ProviderErrorType.NETWORK_DOWN
@@ -337,6 +400,24 @@ def check_provider_quota(base_url: str, api_key: Optional[str] = None,
     """
     root = normalize_base_url(base_url)
     low = root.lower()
+    host = urlsplit(root).netloc
+    # عدّاد التوكنز المحلي (لا تكشفه بوابات new-api عبر مفتاح API): يُرفَق
+    # دائماً حتى لو كان فحص الرصيد المالي غير مدعوم — يبقى المستخدم عارفاً استهلاكه.
+    def _tokens_block(token_remaining: Optional[Any] = None,
+                      used_tokens: Optional[Any] = None) -> dict:
+        s = token_usage.summary(host)
+        s["host"] = host
+        s["remaining"] = token_remaining
+        s["provider_used_tokens"] = used_tokens
+        if token_remaining is None:
+            s["remaining_note_ar"] = (
+                "البوابة لا تعلن سقف توكنز — المستهلك محسوب من عدّاد التطبيق "
+                "(من استجابات النموذج)"
+            )
+        else:
+            s["remaining_note_ar"] = "التوكنز المتبقية كما تعلنها البوابة"
+        return s
+
     out = {
         "ok": False,
         "remaining": None,
@@ -344,6 +425,10 @@ def check_provider_quota(base_url: str, api_key: Optional[str] = None,
         "used": None,
         "exhausted": False,
         "status": "unknown",
+        "currency": "USD",
+        "host": host,
+        "note_ar": None,
+        "tokens": _tokens_block(),
         "error_type": None,
         "error_ar": None,
     }
@@ -374,11 +459,24 @@ def check_provider_quota(base_url: str, api_key: Optional[str] = None,
                         used = float(limit) - float(remaining)
                     except (TypeError, ValueError):
                         used = None
+                # OpenRouter قد يعلن سقف توكنز صريحاً (remaining_tokens/total_tokens)
+                tok_rem = limits.get("remaining_tokens")
+                tok_total = limits.get("total_tokens")
+                used_tok = None
+                if tok_rem is not None and tok_total is not None:
+                    try:
+                        used_tok = max(0.0, float(tok_total) - float(tok_rem))
+                    except (TypeError, ValueError):
+                        used_tok = None
+                if tok_rem is not None:
+                    out["tokens"] = _tokens_block(token_remaining=tok_rem,
+                                                  used_tokens=used_tok)
                 out.update({
                     "ok": True,
                     "remaining": remaining,
                     "limit": limit,
                     "used": used,
+                    "host": urlsplit(root).netloc,
                     "exhausted": bool(remaining is not None and float(remaining) <= 0),
                     "status": "exhausted" if remaining is not None and float(remaining) <= 0 else "active",
                 })
@@ -399,11 +497,79 @@ def check_provider_quota(base_url: str, api_key: Optional[str] = None,
             })
             return out
 
+    # بوابات new-api / one-api (مثل unorouter): تعرض الرصيد عبر مساري
+    # /v1/dashboard/billing/subscription (السقف بالدولار) و
+    # /v1/dashboard/billing/usage (المستهلك بالسنت). المفتاح نفسه يعمل هنا.
+    parts = urlsplit(root)
+    origin = f"{parts.scheme}://{parts.netloc}" if parts.scheme else ""
+    api_root = (root if root.rstrip("/").endswith("/v1") else origin + "/v1") if origin else ""
+    if api_key and api_root:
+        try:
+            sub = httpx.get(
+                api_root + "/dashboard/billing/subscription",
+                headers={"Authorization": f"Bearer {api_key}"}, timeout=timeout)
+        except Exception:  # noqa: BLE001 — ليست بوابة new-api أو الشبكة مقطوعة
+            sub = None
+        if sub is not None and sub.status_code == 200:
+            try:
+                sub_json = sub.json() or {}
+            except Exception:  # noqa: BLE001
+                sub_json = {}
+            if isinstance(sub_json, dict) and any(
+                    k in sub_json for k in ("hard_limit_usd", "soft_limit_usd")):
+                hard = sub_json.get("hard_limit_usd")
+                soft = sub_json.get("soft_limit_usd")
+                declared = hard if hard is not None else soft
+                # بعض البوابات تضع سقفاً رمزياً ضخماً (1e8) = «بلا سقف فعلي»
+                has_real_limit = declared is not None and float(declared) < 1_000_000
+                used_usd = None
+                try:
+                    from datetime import date, timedelta
+                    start = (date.today() - timedelta(days=100)).isoformat()
+                    end = (date.today() + timedelta(days=1)).isoformat()
+                    usage = httpx.get(
+                        api_root + "/dashboard/billing/usage",
+                        params={"start_date": start, "end_date": end},
+                        headers={"Authorization": f"Bearer {api_key}"}, timeout=timeout)
+                    if usage.status_code == 200:
+                        uj = usage.json() or {}
+                        if isinstance(uj, dict) and uj.get("total_usage") is not None:
+                            used_usd = round(float(uj["total_usage"]) / 100.0, 6)
+                except Exception:  # noqa: BLE001 — السقف معروف والمستهلك غير متاح
+                    used_usd = None
+                limit_usd = round(float(declared), 6) if has_real_limit else None
+                remaining = None
+                if has_real_limit and used_usd is not None:
+                    remaining = round(max(0.0, float(declared) - used_usd), 6)
+                exhausted = bool(has_real_limit and remaining is not None
+                                 and remaining <= 0)
+                if has_real_limit:
+                    note = "الرصيد من البوابة (دولار)"
+                elif used_usd is not None:
+                    note = "البوابة لا تعلن سقفاً فنياً — المستهلك معروض بالدولار"
+                else:
+                    note = "البوابة تعلن سقفاً رمزياً بلا عدّاد استهلاك متاح"
+                out.update({
+                    "ok": used_usd is not None or has_real_limit,
+                    "remaining": remaining,
+                    "limit": limit_usd,
+                    "used": used_usd,
+                    "exhausted": exhausted,
+                    "status": "exhausted" if exhausted else "active",
+                    "currency": "USD",
+                    "host": parts.netloc,
+                    "note_ar": note,
+                    "error_ar": None if exhausted is False else
+                    "الرصيد مستنزف — أضف رصيداً في لوحة المزود ثم أعد المحاولة",
+                })
+                return out
+
     # مزودات لا تعرض حصة عبر API عام
     if any(host in low for host in ("groq", "z.ai", "bigmodel")):
         out.update({
             "ok": False,
             "status": "unsupported",
+            "host": urlsplit(root).netloc,
             "error_type": "unsupported",
             "error_ar": "هذا المزود لا يعرض رصيد/حصة عبر API عام — افحص لوحة التحكم",
         })
@@ -413,7 +579,8 @@ def check_provider_quota(base_url: str, api_key: Optional[str] = None,
     out.update({
         "ok": False,
         "status": "unsupported",
+        "host": urlsplit(root).netloc,
         "error_type": "unsupported",
-        "error_ar": "فحص الرصيد غير مدعوم لهذا المزود",
+        "error_ar": "فحص الرصيد غير مدعوم لهذا المزود (لا نقطة نهاية رصيد عامة)",
     })
     return out

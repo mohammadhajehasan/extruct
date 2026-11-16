@@ -84,6 +84,7 @@ __pycache__/
 /db/*.db
 /db/*.db-journal
 /mini-services/*/data/audit.jsonl
+/mini-services/*/data/token_usage.jsonl
 
 # agent / sandbox artifacts
 /tool-results/
@@ -93,6 +94,8 @@ __pycache__/
 /download/verify-*.png
 /upload/pasted_image_*.png
 *.pid
+# local test fixtures (not source)
+/public/tmp-test/
 
 # Caddy
 Caddyfile

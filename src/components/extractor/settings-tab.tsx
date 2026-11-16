@@ -64,6 +64,18 @@ import { OLLAMA_BASE_URL } from "@/lib/extractor/failover";
 import type { ProviderQuota } from "@/lib/extractor/api";
 import type { EnhanceProfile, AuditEntry, ProviderStatus } from "@/lib/extractor/types";
 
+/** نماذج :free تحقّقت ميدانياً من رؤيتها للصور واستخراجها الجداول (مرتّبة بالأفضل).
+ *  تُستخدم فقط عند الحاجة لاختيار تلقائي — لا تُفرض على اختيار المستخدم الصريح.
+ *  ملاحظة: gpt-4o:free لا يرى الصور على هذه البوابة، وgemini-*-lite تُسقط المرفقات. */
+const PREFERRED_FREE_VISION = [
+  "gemini-3-flash:free",
+  "gemini-2.5-flash:free",
+  "qwen2.5-vl-72b-instruct:free",
+  "gemini-3.7-flash:free",
+  "gemini-flash-latest:free",
+  "gemini-2.5-flash",
+];
+
 const PROVIDERS: { id: string; name_ar: string; baseUrl: string; needsKey: boolean }[] = [
   { id: "zai", name_ar: "Z.ai", baseUrl: "https://api.z.ai/api/paas/v4", needsKey: true },
   { id: "openrouter", name_ar: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", needsKey: true },
@@ -103,6 +115,23 @@ function relTime(ts: number): string {
   const h = Math.floor(m / 60);
   if (h < 24) return `قبل ${h} س`;
   return `قبل ${Math.floor(h / 24)} يوم`;
+}
+
+/** عرض مبلغ الرصيد بالدولار (البوابات تعيد قيماً عشرية صغيرة) */
+function money(value: number | null | undefined, currency = "USD"): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  const unit = currency === "USD" ? "$" : "";
+  const digits = Math.abs(value) > 0 && Math.abs(value) < 1 ? 4 : 2;
+  return `${unit}${value.toLocaleString("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
+}
+
+/** عدّاد توكنز مقروء (فواصل آلاف) */
+function count(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return Math.round(value).toLocaleString("en-US");
 }
 
 export function SettingsTab() {
@@ -181,6 +210,11 @@ const [auditLoading, setAuditLoading] = useState(false);
     const draft = getProviderKey(st, st.provider);
     setTimeout(() => setKeyDraft(draft), 0);
   }, [savedKey]);
+
+  // رصيد سابق لمزود آخر لا يخص المزود النشط — لا يُعرض كأنه رصيده
+  useEffect(() => {
+    setQuota(null);
+  }, [settings.provider, settings.baseUrl]);
 
   // البروفايلات
   useEffect(() => {
@@ -459,14 +493,24 @@ const [auditLoading, setAuditLoading] = useState(false);
     try {
       const q = await providerQuota(url, keyToCheck);
       setQuota(q);
+      const cur = q.currency || "USD";
+      const usedTxt = q.used !== null && q.used !== undefined
+        ? ` — المستهلك: ${money(q.used, cur)}`
+        : "";
+      const tokTxt = q.tokens && q.tokens.total_tokens
+        ? ` — التوكنز: ${count(q.tokens.total_tokens)}`
+        : "";
       if (q.exhausted) {
-        toast.warning(`⚠️ الرصيد ${currentProvider.name_ar} مستنزف — ${q.error_ar ?? ""}`);
-      } else if (q.status === "active" && q.remaining !== null) {
-        toast.success(`الرصيد المتبقي لدى ${currentProvider.name_ar}: ${q.remaining}`);
+        toast.warning(`⚠️ الرصيد ${currentProvider.name_ar} مستنزف${usedTxt}${tokTxt}`);
+      } else if (q.status === "active" && (q.remaining !== null || q.used !== null)) {
+        const remTxt = q.remaining !== null && q.remaining !== undefined
+          ? `المتبقي: ${money(q.remaining, cur)}${q.limit ? ` من ${money(q.limit, cur)}` : ""}`
+          : "لا سقف معلن";
+        toast.success(`رصيد ${currentProvider.name_ar}: ${remTxt}${usedTxt}${tokTxt}`);
       } else if (q.status === "unlimited") {
         toast.success(q.error_ar ?? "لا توجد حصة محدودة");
       } else {
-        toast.info(q.error_ar ?? "تعذر فحص الرصيد");
+        toast.info((q.error_ar ?? q.note_ar ?? "تعذر فحص الرصيد") + tokTxt);
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "فشل فحص الرصيد");
@@ -476,11 +520,17 @@ const [auditLoading, setAuditLoading] = useState(false);
   };
 
   // حارس اتساق النموذج مع المزود: عند التبديل قد يبقى نموذج المزود السابق مختاراً —
-  // إن لم يعد ضمن قائمة المزود الحالي يُختار تلقائياً أول نموذج (مجاني رؤيوي أولاً)
+  // إن لم يعد ضمن قائمة المزود الحالي (أو كان نموذجاً غير رؤيوي مع تفعيل visionOnly)
+  // يُختار تلقائياً نموذج رؤية موثوق (مجاني أولاً)
   // — يمنع أخطاء «فشل غير متوقع» عند إرسال اسم نموذج لا يعرفه المزود الجديد
   useEffect(() => {
     if (models.length === 0) return;
-    if (models.some((m) => m.name === settings.model)) return;
+    const current = models.find((m) => m.name === settings.model);
+    // freeFirst مفعّل واختيار حالي مدفوع ⇒ لا يصلح لمفتاح مجاني (403 Access denied)
+    const paidUnderFreeFirst = !!(
+      settings.freeFirst && current && !current.free && current.vision
+    );
+    if (current && !(settings.visionOnly && !current.vision) && !paidUnderFreeFirst) return;
     const pool = settings.visionOnly ? models.filter((m) => m.vision) : models;
     const base = pool.length > 0 ? pool : models;
     const sorted = settings.freeFirst
@@ -490,9 +540,49 @@ const [auditLoading, setAuditLoading] = useState(false);
           return a.name.localeCompare(b.name);
         })
       : base;
-    const first = sorted[0];
+    // نماذج مجانية أثبتت عملياً أنها ترى الصور وتستخرج الجداول (اختبار 26K0185):
+    // لا نختار «lite» تلقائياً لأنها تُسقط المرفقات وتدّعي عدم وجود جدول،
+    // ولا نموذجاً مدفوعاً ما دام freeFirst مفعّلاً.
+    const preferred = PREFERRED_FREE_VISION.find((n) => {
+      const hit = sorted.find((m) => m.name.toLowerCase() === n);
+      return !!hit && (!settings.freeFirst || hit.free);
+    });
+    const first = preferred
+      ? sorted.find((m) => m.name.toLowerCase() === preferred)
+      : sorted[0];
     if (first) setSettings({ model: first.name });
   }, [models, settings.model, settings.visionOnly, settings.freeFirst, setSettings]);
+
+  // ترحيل لمرة واحدة: النماذج التي أثبت الاختبار أنها تُسقط صور PDF الكبيرة
+  // (وتدّعي «لا جدول») تُستبدل بنموذج رؤية موثوق — مرة واحدة فقط حتى لا نُصارع
+  // اختيار المستخدم لاحقاً.
+  useEffect(() => {
+    if (models.length === 0) return;
+    const flagKey = "legendary-model-autofix-v1";
+    try {
+      if (localStorage.getItem(flagKey)) return;
+    } catch {
+      return;
+    }
+    const flaky = [
+      "gemini-3.5-flash-lite:free",
+      "gemini-3.6-flash:free",
+      "gemini-2.5-flash-lite:free",
+    ];
+    const cur = settings.model.toLowerCase();
+    if (!flaky.includes(cur)) {
+      try { localStorage.setItem(flagKey, "1"); } catch { /* ignore */ }
+      return;
+    }
+    const pick = PREFERRED_FREE_VISION.find((n) =>
+      models.some((m) => m.name.toLowerCase() === n)
+    );
+    if (pick) {
+      setSettings({ model: pick });
+      try { localStorage.setItem(flagKey, "1"); } catch { /* ignore */ }
+      toast.info(`تم اختيار «${pick}» لأنه يرى صور PDF فعلاً — يمكنك تغييره من القائمة`);
+    }
+  }, [models, settings.model, setSettings]);
 
   // 15.10.4 الترتيب الإقليمي: المتاح فعلياً (available=true) أولاً، ثم غير المفحوص، ثم غير المتاح أخيراً.
   // لا يختفي أي مزود — المحظور يُدفع للأسفل بشارة 🔴 (قد يعمل لاحقاً أو بشبكة مختلفة).
@@ -664,30 +754,73 @@ const [auditLoading, setAuditLoading] = useState(false);
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] text-muted-foreground flex items-center gap-2 mt-1">
+                <div className="text-[11px] text-muted-foreground flex flex-wrap items-center gap-2 mt-1">
                   {quota && (
                     <>
                       {quota.exhausted ? (
-                        <span className="text-destructive font-medium">🔴 الرصيد مستنزف</span>
-                      ) : quota.status === "active" && quota.remaining !== null ? (
-                        <span>🟢 المتبقي: <b>{quota.remaining}</b>{quota.limit !== null && ` / ${quota.limit}`}</span>
+                        <span className="text-destructive font-medium">
+                          🔴 الرصيد مستنزف
+                          {quota.used !== null && quota.used !== undefined &&
+                            ` — المستهلك: ${money(quota.used, quota.currency)}`}
+                        </span>
+                      ) : quota.status === "active" ? (
+                        <>
+                          {quota.remaining !== null && quota.remaining !== undefined ? (
+                            <span>
+                              🟢 المتبقي:{" "}
+                              <b>{money(quota.remaining, quota.currency)}</b>
+                              {quota.limit !== null && quota.limit !== undefined && (
+                                <span className="text-muted-foreground">
+                                  {" "}من {money(quota.limit, quota.currency)}
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span>🟢 الرصيد متاح — المتبقي غير معلن من البوابة</span>
+                          )}
+                          <span className="text-muted-foreground">
+                            💸 المستهلك: <b>{money(quota.used, quota.currency)}</b>
+                          </span>
+                          {quota.note_ar && (
+                            <span className="text-muted-foreground/80" title={quota.note_ar}>
+                              ({quota.note_ar})
+                            </span>
+                          )}
+                        </>
                       ) : quota.status === "unlimited" ? (
                         <span>🟢 بلا حد — مزود محلي</span>
                       ) : quota.status === "unsupported" ? (
-                        <span className="text-muted-foreground">يراجع لوحة التحكم للرصيد</span>
+                        <span className="text-muted-foreground">
+                          {quota.error_ar || "يراجع لوحة التحكم للرصيد"}
+                        </span>
                       ) : (
                         <span>{quota.error_ar || "حالة غير معروفة"}</span>
                       )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 px-2"
+                        onClick={() => void onCheckQuota()}
+                        disabled={quotaChecking}
+                        title="إعادة فحص الرصيد — المتبقي والمستهلك"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 me-1 ${quotaChecking ? "animate-spin" : ""}`}
+                          aria-hidden
+                        />
+                        إعادة فحص
+                      </Button>
                     </>
                   )}
-                  {!quota && !quotaChecking && keyDraft.trim() && (
+                  {!quota && !quotaChecking && (keyDraft.trim() || savedKey) && (
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
                       className="min-h-9"
                       onClick={() => void onCheckQuota()}
-                      title="يتحقق من الرصيد/الحصة المتاحة لدى هذا المزود"
+                      title="يتحقق من الرصيد/الحصة المتاحة لدى هذا المزود (المتبقي والمستهلك)"
                     >
                       <Wallet className="h-4 w-4 me-1" aria-hidden /> فحص الرصيد
                     </Button>
@@ -705,6 +838,62 @@ const [auditLoading, setAuditLoading] = useState(false);
                     </Button>
                   )}
                 </div>
+                {quota?.tokens && (
+                  <div className="mt-2 rounded-md border bg-muted/20 p-2 text-[11px] space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="font-medium">🔤 التوكنز المستهلكة:</span>
+                      <b className="font-mono">{count(quota.tokens.total_tokens)}</b>
+                      <span className="text-muted-foreground">
+                        (إدخال {count(quota.tokens.prompt_tokens)} · إخراج{" "}
+                        {count(quota.tokens.completion_tokens)} · {count(quota.tokens.calls)}{" "}
+                        استدعاء)
+                      </span>
+                      {quota.tokens.remaining !== null &&
+                        quota.tokens.remaining !== undefined && (
+                          <span className="text-primary">
+                            المتبقي: <b className="font-mono">{count(quota.tokens.remaining)}</b>
+                          </span>
+                        )}
+                      {quota.tokens.estimated_calls > 0 && (
+                        <span className="text-amber-600" title="قنوات لم تُرجع usage فحُسب من طول النص">
+                          منها {count(quota.tokens.estimated_calls)} تقديرية
+                        </span>
+                      )}
+                    </div>
+                    {quota.tokens.models.length > 0 ? (
+                      <div className="max-h-32 overflow-y-auto space-y-0.5 pe-1">
+                        {quota.tokens.models.slice(0, 10).map((m) => (
+                          <div key={m.model} className="flex items-center justify-between gap-2">
+                            <span className="truncate" title={m.model}>
+                              {m.model}
+                            </span>
+                            <span className="font-mono whitespace-nowrap">
+                              {count(m.total_tokens)}{" "}
+                              <span className="text-muted-foreground">
+                                ({count(m.calls)} استدعاء
+                                {m.estimated_calls > 0 ? ` · ${count(m.estimated_calls)} تقديري` : ""})
+                              </span>
+                            </span>
+                          </div>
+                        ))}
+                        {quota.tokens.models.length > 10 && (
+                          <p className="text-muted-foreground">
+                            + {quota.tokens.models.length - 10} نموذجاً آخر…
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-muted-foreground">
+                        لا استهلاك مسجّل بعد — يُحسب من أول استخراج عبر التطبيق.
+                      </p>
+                    )}
+                    {quota.tokens.remaining_note_ar && (
+                      <p className="text-muted-foreground/80 leading-relaxed">
+                        {quota.tokens.remaining_note_ar}
+                      </p>
+                    )}
+                  </div>
+                )}
                 <p className="text-[11px] text-muted-foreground leading-relaxed">
                   كل مزود له <b>مفتاحه الخاص</b> — ما تحفظه هنا يخص «{currentProvider.name_ar}»
                   فقط ولا يُعرض ولا يُرسل عند التبديل إلى مزود آخر. المفاتيح في متصفحك فقط.
