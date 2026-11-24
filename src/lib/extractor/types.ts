@@ -11,8 +11,10 @@ export interface HealthInfo {
 
 export interface ModelInfo {
   name: string;
-  free: boolean;
+  /** true = مجاني مؤكد، false = مدفوع مؤكد، null = غير معلن (الكتالوج لا يفصح عن تسعير) */
+  free: boolean | null;
   vision: boolean;
+  available?: boolean;
 }
 
 export interface ModelsResponse {

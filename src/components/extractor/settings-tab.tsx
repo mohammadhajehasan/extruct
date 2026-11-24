@@ -77,6 +77,11 @@ const PREFERRED_FREE_VISION = [
   "gemini-2.5-flash",
 ];
 
+/** ترتيب التسعير في «مجاني أولاً»: مجاني مؤكد (0) ← غير معلن (1) ← مدفوع مؤكد (2).
+ *  الغامض لا يُقصى خلف المدفوع بغير دليل — كانت بوابات مجانية بلا تسعير معلن تظهر «مدفوع». */
+const freeRank = (m: { free: boolean | null }) =>
+  m.free === true ? 0 : m.free === false ? 2 : 1;
+
 const PROVIDERS: { id: string; name_ar: string; baseUrl: string; needsKey: boolean }[] = [
   { id: "zai", name_ar: "Z.ai", baseUrl: "https://api.z.ai/api/paas/v4", needsKey: true },
   { id: "openrouter", name_ar: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", needsKey: true },
@@ -387,19 +392,37 @@ const [auditLoading, setAuditLoading] = useState(false);
     };
   }, [settings.baseUrl, settings.provider, doFetchModels]);
 
-  // ---------- الفرز والفلترة المحلية ----------
-  const visibleModels = (() => {
+  // ---------- عرض إحصائيات النماذج في بطاقة الإعدادات ----------
+  const modelStats = useMemo(() => {
+    const ready = models.filter((m) => m.free !== false && m.available);
+    const needsKey = models.filter((m) => m.free !== false && !m.available);
+    return {
+      total: models.length,
+      ready: ready.length,
+      needsKey: needsKey.length,
+      available: models.filter((m) => m.available).length,
+    };
+  }, [models]);
+
+  // ---------- تصفية «المتوفر فقط» ----------
+  const [showAvailableOnly, setShowAvailableOnly] = useState(false);
+
+  // ---------- عرض القائمة المفلترة ----------
+  const filteredModels = useMemo(() => {
     let list = [...models];
+    if (showAvailableOnly) list = list.filter((m) => m.available);
     if (settings.visionOnly) list = list.filter((m) => m.vision);
     if (settings.freeFirst) {
       list.sort((a, b) => {
-        if (a.free !== b.free) return a.free ? -1 : 1;
+        const ra = freeRank(a);
+        const rb = freeRank(b);
+        if (ra !== rb) return ra - rb;
         if (a.vision !== b.vision) return a.vision ? -1 : 1;
         return a.name.localeCompare(b.name);
       });
     }
     return list;
-  })();
+  }, [models, settings.visionOnly, settings.freeFirst, showAvailableOnly]);
 
   const onProviderChange = (id: string) => {
     const p = PROVIDERS.find((x) => x.id === id);
@@ -581,26 +604,29 @@ const [auditLoading, setAuditLoading] = useState(false);
   useEffect(() => {
     if (models.length === 0) return;
     const current = models.find((m) => m.name === settings.model);
-    // freeFirst مفعّل واختيار حالي مدفوع ⇒ لا يصلح لمفتاح مجاني (403 Access denied)
+    // freeFirst مفعّل واختيار حالي مدفوع مؤكد ⇒ لا يصلح لمفتاح مجاني (403 Access denied)
+    // «غير معلن» (null) لا يُعدّ مدفوعاً — لا نُسقط اختيار المستخدم بلا دليل على الدفع
     const paidUnderFreeFirst = !!(
-      settings.freeFirst && current && !current.free && current.vision
+      settings.freeFirst && current && current.free === false && current.vision
     );
     if (current && !(settings.visionOnly && !current.vision) && !paidUnderFreeFirst) return;
     const pool = settings.visionOnly ? models.filter((m) => m.vision) : models;
     const base = pool.length > 0 ? pool : models;
     const sorted = settings.freeFirst
       ? [...base].sort((a, b) => {
-          if (a.free !== b.free) return a.free ? -1 : 1;
+          const ra = freeRank(a);
+          const rb = freeRank(b);
+          if (ra !== rb) return ra - rb;
           if (a.vision !== b.vision) return a.vision ? -1 : 1;
           return a.name.localeCompare(b.name);
         })
       : base;
     // نماذج مجانية أثبتت عملياً أنها ترى الصور وتستخرج الجداول (اختبار 26K0185):
     // لا نختار «lite» تلقائياً لأنها تُسقط المرفقات وتدّعي عدم وجود جدول،
-    // ولا نموذجاً مدفوعاً ما دام freeFirst مفعّلاً.
+    // ولا نموذجاً مدفوعاً مؤكد ما دام freeFirst مفعّلاً.
     const preferred = PREFERRED_FREE_VISION.find((n) => {
       const hit = sorted.find((m) => m.name.toLowerCase() === n);
-      return !!hit && (!settings.freeFirst || hit.free);
+      return !!hit && (!settings.freeFirst || hit.free !== false);
     });
     const first = preferred
       ? sorted.find((m) => m.name.toLowerCase() === preferred)
@@ -1121,8 +1147,36 @@ const [auditLoading, setAuditLoading] = useState(false);
 
           {/* قائمة النماذج */}
           {models.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-4">
+            <>
+              {/* بطاقة إحصائيات النماذج */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="rounded-lg border bg-card p-3 text-center">
+                  <div className="text-lg font-bold">{modelStats.total}</div>
+                  <div className="text-xs text-muted-foreground">إجمالي</div>
+                </div>
+                <div className="rounded-lg border border-primary/30 bg-primary/10 p-3 text-center">
+                  <div className="text-lg font-bold text-primary">{modelStats.ready}</div>
+                  <div className="text-xs text-primary/80">✅ جاهز</div>
+                </div>
+                <div className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-center">
+                  <div className="text-lg font-bold text-warning">{modelStats.needsKey}</div>
+                  <div className="text-xs text-warning/80">🔑 يحتاج مفتاح</div>
+                </div>
+                <div className="rounded-lg border bg-card p-3 text-center">
+                  <div className="text-lg font-bold">{modelStats.available}</div>
+                  <div className="text-xs text-muted-foreground">متوفر للاتصال</div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 mt-3">
+                <Button
+                  variant={showAvailableOnly ? "default" : "outline"}
+                  size="sm"
+                  onClick={() => setShowAvailableOnly((v) => !v)}
+                  className="min-h-9 text-xs"
+                >
+                  {showAvailableOnly ? "عرض الكل" : "المتوفر فقط"}
+                </Button>
                 <div className="flex items-center gap-2">
                   <Switch
                     id="free-first"
@@ -1150,7 +1204,7 @@ const [auditLoading, setAuditLoading] = useState(false);
                   onValueChange={(v) => setSettings({ model: v })}
                   className="p-2 gap-1"
                 >
-                  {visibleModels.map((m) => (
+                  {filteredModels.map((m) => (
                     <Label
                       key={m.name}
                       htmlFor={`model-${m.name}`}
@@ -1165,13 +1219,21 @@ const [auditLoading, setAuditLoading] = useState(false);
                         {m.name}
                       </span>
                       <div className="flex gap-1 shrink-0">
-                        {m.free ? (
+                        {m.free === true ? (
                           <Badge variant="outline" className="text-[10px] border-primary/40 text-primary">
                             ⭐ مجاني
                           </Badge>
-                        ) : (
+                        ) : m.free === false ? (
                           <Badge variant="outline" className="text-[10px]">
                             💳 مدفوع
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] border-amber-500/40 text-amber-600"
+                            title="الكتالوج لا يفصح عن تسعير هذا النموذج — غير مصنَّف مدفوعاً بغير دليل"
+                          >
+                            🟡 غير معلن
                           </Badge>
                         )}
                         {m.vision ? (
@@ -1191,7 +1253,7 @@ const [auditLoading, setAuditLoading] = useState(false);
               <p className="text-xs text-muted-foreground">
                 النموذج المختار: <span className="font-mono" dir="ltr">{settings.model}</span>
               </p>
-            </div>
+            </>
           )}
         </CardContent>
       </Card>

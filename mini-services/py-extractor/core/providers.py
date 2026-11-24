@@ -92,21 +92,42 @@ def host_from_base_url(base_url: Optional[str]) -> str:
         return ""
 
 
-def _is_free(name: str, meta, url: str) -> bool:
-    """حكم المجانية: رابط دائم المجانية، أو :free/-free، أو تسعير OpenRouter صفر."""
+def _is_free(name: str, meta, url: str):
+    """تصنيف التسعير — ثلاث حالات بدل «مدفوع افتراضياً»:
+
+    True  → مجاني مؤكد: رابط دائم المجانية، أو «free» في الاسم/المزود/اسم العرض
+            (‎:free‎، ‎free-router‎، بوابات مثل freellmapi)، أو تسعير معلن صفر
+            (OpenRouter)، أو نقطة نهاية محلية (موردك أنت بلا كلفة استخدام).
+    False → مدفوع مؤكد: التسعير المعلن أكبر من صفر فقط.
+    None  → غير معلن: الكتالوج لا يفصح عن أي تسعير — لا نصفّي النموذج «مدفوع»
+            بغير دليل (كان سبب خطأ «💳 مدفوع» على بوابات مجانية بلا حقول تسعير).
+
+    «مجاني» هنا = لا يحتاج مفتاحاً مدفوعاً (يصلح لـ freeFirst).
+    """
     try:
+        n = (name or "").lower()
+        meta = meta or {}
+        owner = str(meta.get("owned_by") or "").lower()
+        display = str(meta.get("name") or "").lower()
+        # 1) إشارة صريحة للمجانية في الاسم أو المزود أو اسم العرض
+        if "free" in n or "free" in owner or "free" in display:
+            return True
         if any(url.startswith(u) for u in ALWAYS_FREE_URLS):
             return True
-        n = (name or "").lower()
-        if ":free" in n or n.endswith("-free"):
+        # 2) تسعير معلن (OpenRouter وغيره): صفر/صفر = مجاني، وإلا مدفوع مؤكد
+        pr = meta.get("pricing")
+        if isinstance(pr, dict) and pr:
+            p = float(pr.get("prompt", 0) or 0)
+            c = float(pr.get("completion", 0) or 0)
+            return p == 0 and c == 0
+        # 3) نقطة نهاية محلية — موردك أنت: بلا كلفة استخدام لكل توكن
+        host = urlsplit(url).hostname or ""
+        if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local"):
             return True
-        if meta:  # OpenRouter يعرض التسعير ضمن /models
-            pr = meta.get("pricing", {}) or {}
-            if float(pr.get("prompt", 1)) == 0 and float(pr.get("completion", 1)) == 0:
-                return True
+        # 4) لا يُعلن أي تسعير → غير معلن (لا ادّعاء «مدفوع» بلا دليل)
+        return None
     except (TypeError, ValueError):
-        pass
-    return False
+        return None
 
 
 def _is_non_chat(name: str) -> bool:
@@ -130,18 +151,31 @@ def fetch_models(base_url: str, api_key: Optional[str] = None,
                            timeout=timeout)
     models = []
     for m in getattr(client.models.list(), "data", []):
-        meta = getattr(m, "model_extra", None) or {}
+        meta = dict(getattr(m, "model_extra", None) or {})
+        # owned_by حقل معروف في SDK فلا يدخل model_extra — يُمرَّر لحكم المجانية
+        if not meta.get("owned_by"):
+            owner = getattr(m, "owned_by", None)
+            if owner:
+                meta["owned_by"] = owner
         models.append({
             "name": m.id,
             "free": _is_free(m.id, meta, root),
             "vision": _is_vision(m.id),
+            "available": True,
         })
     return models
 
 
+def _free_rank(m: dict) -> int:
+    """0 = مجاني مؤكد، 1 = غير معلن، 2 = مدفوع مؤكد —
+    «مجاني أولاً» لا يُقصي الغامض خلف المدفوع بلا دليل."""
+    f = m.get("free")
+    return 0 if f is True else (2 if f is False else 1)
+
+
 def sort_models(models: list) -> list:
     """★ مجاني رؤيوي أولاً دائماً ثم رؤيوي ثم الاسم (الخطة 3.1)."""
-    return sorted(models, key=lambda m: (not m.get("free", False),
+    return sorted(models, key=lambda m: (_free_rank(m),
                                          not m.get("vision", False),
                                          m.get("name", "")))
 
@@ -361,7 +395,7 @@ def sort_models_regional(models: list, provider_status: dict) -> list:
     (تُطبق فعلياً على مستوى المزود في الواجهة — جاهزة للعقد.)"""
     return sorted(models, key=lambda m: (
         not provider_status.get(m.get("provider", ""), {}).get("available", True),
-        not m.get("free", False),
+        _free_rank(m),
         m.get("cost", 0)))
 
 

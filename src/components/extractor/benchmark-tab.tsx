@@ -49,10 +49,13 @@ export function BenchmarkTab() {
   const selectedImage = images.find((i) => i.id === selectedImageId) ?? null;
 
   // الافتراضي: أول نموذجين مجانيين رؤيويين من القائمة المجلوبة من المزود
+  // — المجاني المؤكد أولاً، فإن لم يكفِ تُدرَج «غير معلن» (null) بدل استبعادها
   useEffect(() => {
     if (selectedModels.length === 0 && models.length > 0) {
-      const freeVision = models.filter((m) => m.free && m.vision).map((m) => m.name);
-      const def = freeVision.slice(0, 2);
+      const vision = models.filter((m) => m.vision);
+      const confirmed = vision.filter((m) => m.free === true).map((m) => m.name);
+      const eligible = vision.filter((m) => m.free !== false).map((m) => m.name);
+      const def = (confirmed.length >= 2 ? confirmed : eligible).slice(0, 2);
       if (def.length > 0) {
         setTimeout(() => setSelectedModels(def), 0);
       }
@@ -325,7 +328,8 @@ export function BenchmarkTab() {
                           : "border-border hover:bg-accent"
                       }`}
                     >
-                      {m.free ? "⭐" : "💳"} {m.vision ? "👁" : "📄"} {m.name}
+                      {m.free === true ? "⭐" : m.free === false ? "💳" : "🟡"}{" "}
+                      {m.vision ? "👁" : "📄"} {m.name}
                     </button>
                   );
                 })}

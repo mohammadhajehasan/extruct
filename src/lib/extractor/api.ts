@@ -165,7 +165,7 @@ export async function fetchModels(
   baseUrl: string,
   apiKey: string,
   timeout = 20
-): Promise<{ models: { name: string; free: boolean; vision: boolean }[]; source: "live" | "fallback"; error?: string }> {
+): Promise<{ models: { name: string; free: boolean | null; vision: boolean }[]; source: "live" | "fallback"; error?: string }> {
   // ملاحظة: استجابة {ok:false, source:"fallback", models:[...]} ليست خطأ اتصال —
   // إنما قائمة احتياطية مقصودة من الخدمة مع رسالة السبب، فتُعاد كما هي
   // لتعرضها الواجهة (قائمة + تحذير). الخطأ يُرمى فقط عند فشل HTTP/الاتصال.
@@ -183,7 +183,7 @@ export async function fetchModels(
     throw new Error(msg);
   }
   const models = Array.isArray(json.models)
-    ? (json.models as { name: string; free: boolean; vision: boolean }[])
+    ? (json.models as { name: string; free: boolean | null; vision: boolean }[])
     : [];
   return {
     models,
