@@ -206,6 +206,7 @@ export type ProviderErrorType =
   | "auth_invalid"
   | "rate_limited"
   | "network_down"
+  | "no_provider_key"
   | "unknown"
   | "all_failed"
   | "file_too_large";

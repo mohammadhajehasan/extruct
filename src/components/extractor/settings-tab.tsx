@@ -100,6 +100,8 @@ function statusGlyph(status?: ProviderStatus): { dot: string; label: string; tit
       return { dot: "🟡", label: "مفتاح غير صحيح", title: status.error_ar ?? undefined };
     case "rate_limited":
       return { dot: "🟠", label: "حد معدل الطلبات", title: status.error_ar ?? undefined };
+    case "no_provider_key":
+      return { dot: "🔑", label: "النموذج غير مخدوم", title: status.error_ar ?? undefined };
     case "network_down":
       return { dot: "⚫", label: "تعذر الوصول للشبكة", title: status.error_ar ?? undefined };
     default:

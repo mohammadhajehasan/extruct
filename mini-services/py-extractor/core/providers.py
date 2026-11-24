@@ -29,8 +29,10 @@ ENDPOINT_SUFFIXES = (
 )
 
 # إشارات الرؤيوية في اسم النموذج (تشمل عائلة GLM الرؤيوية: glm-4.5v/glm-4v/…)
+# claude: كل عائلات Claude الحديثة ترى الصور (claude-3/opus/sonnet/haiku بأي إصدار)
 VISION_HINTS = ("vl", "vision", "gemini", "gpt-4o", "gpt-4.1", "pixtral",
-                "llava", "minicpm", "internvl", "molmo", "claude-3",
+                "llava", "minicpm", "internvl", "molmo",
+                "claude-3", "claude-opus", "claude-sonnet", "claude-haiku",
                 "glm-4.5v", "glm-4v", "glm-4.1v", "glm-4.6v")
 
 # نماذج ليست محادثة/رؤية رغم مطابقتها لإشارة رؤيوية (مثل gemini-embedding-001)
@@ -158,6 +160,9 @@ class ProviderErrorType(Enum):
     MODEL_UNSUPPORTED = "model_unsupported"
     # الرد نص اعتذار «لا أرى مرفقات» — بوابة/نموذج تجاهل الصور المرفقة
     IMAGE_NOT_RECEIVED = "image_not_received"
+    # 503 من بوابة تجميع: مفتاحك سليم لكن البوابة لا تملك مفتاحاً للمنصة/النموذج
+    # (no_providers_configured) — ليس خطأ مصادقة ولا حد معدل، بل نموذج غير مخدوم
+    NO_PROVIDER_KEY = "no_provider_key"
     UNKNOWN      = "unknown"
 
 
@@ -177,6 +182,8 @@ ERROR_TYPE_AR = {
         "النموذج المحدد لا يدعم المحادثة/الرؤية (قد يكون نموذج تضمين أو صور) — اختر نموذج رؤية من القائمة",
     ProviderErrorType.IMAGE_NOT_RECEIVED:
         "🟠 لم يتلقَّ النموذج الصور المرفقة (ردّ اعتذاراً بلا CSV) — بعض نماذج :free تجاهل المرفقات؛ اختر نموذج رؤية موثوق مثل qwen2.5-vl-72b-instruct:free",
+    ProviderErrorType.NO_PROVIDER_KEY:
+        "🔑 المزود لا يملك مفتاحاً صالحاً لهذا النموذج (مفتاحك مقبول لكن النموذج غير مخدوم حالياً) — اختر نموذجاً آخر من القائمة أو أعد المحاولة لاحقاً",
     ProviderErrorType.UNKNOWN:
         "فشل غير متوقع لدى المزود",
 }
@@ -212,6 +219,14 @@ _UNSUPPORTED_TEXT_PATTERNS = (
     "model_not_found",
     "no such model",
 )
+# بوابة تجميع تقبل مفتاحك لكن لا تملك مفتاحاً مخدوماً للنموذج المطلوب (503)
+# — يجب فحصها قبل أنماط حد المعدل لأن النص قد يذكر rate limits في سياق آخر
+_NO_KEY_TEXT_PATTERNS = (
+    "no_providers_configured",
+    "no candidate model has a configured",
+    "no key configured for their platform",
+    "add provider api keys",
+)
 
 
 def error_message(et: ProviderErrorType, text: str = "") -> str:
@@ -236,6 +251,10 @@ def classify_provider_error(status_code, text: str = "") -> ProviderErrorType:
     # 2) نموذج غير مدعوم على /chat/completions (تضمين/صور) — قبل 403/404
     if any(p in low for p in _UNSUPPORTED_TEXT_PATTERNS):
         return ProviderErrorType.MODEL_UNSUPPORTED
+    # 2.5) بوابة تقبل مفتاحك لكن بلا مفتاح مخدوم للنموذج (503) — قبل حد المعدل
+    # لأن نصها قد يذكر "wait for rate limits to reset" فيسجّلها خطأً كحدًّا
+    if any(p in low for p in _NO_KEY_TEXT_PATTERNS):
+        return ProviderErrorType.NO_PROVIDER_KEY
     if status_code in (403, 451) or any(p in low for p in _GEO_TEXT_PATTERNS):
         return ProviderErrorType.GEO_BLOCKED
     if status_code == 401:
@@ -257,6 +276,8 @@ def classify_exception(e: BaseException) -> ProviderErrorType:
         return ProviderErrorType.CONSENT_REQUIRED
     if any(p in low for p in _UNSUPPORTED_TEXT_PATTERNS):
         return ProviderErrorType.MODEL_UNSUPPORTED
+    if any(p in low for p in _NO_KEY_TEXT_PATTERNS):
+        return ProviderErrorType.NO_PROVIDER_KEY
     if any(p in low for p in _GEO_TEXT_PATTERNS):
         return ProviderErrorType.GEO_BLOCKED
     if any(p in low for p in _RATE_TEXT_PATTERNS):
