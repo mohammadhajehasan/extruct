@@ -28,15 +28,20 @@ import {
   Maximize2,
   Copy,
   Split,
+  EyeOff,
+  ShieldAlert,
+  X,
 } from "lucide-react";
 import { useExtractorStore, type ImageItem } from "@/lib/extractor/store";
 import { loadImage, renderOpsToCanvas, makeThumb, cropImageToDataUrl } from "@/lib/extractor/imaging";
-import type { EditorOp } from "@/lib/extractor/types";
+import type { EditorOp, RedactStyle } from "@/lib/extractor/types";
 
 interface ImageEditorProps {
   image: ImageItem | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** عند توفيره يُستدعى بدل تحديث متجر الصور (طابور محلي مثل تبويب المحتوى) */
+  onSave?: (ops: EditorOp[], previewUrl?: string) => void;
 }
 
 interface DragState {
@@ -69,7 +74,13 @@ const OP_LABEL: Record<string, string> = {
   upscale: "تكبير",
 };
 
-export function ImageEditor({ image, open, onOpenChange }: ImageEditorProps) {
+const REDACT_STYLE_LABEL: Record<RedactStyle, string> = {
+  black: "أسود",
+  blur: "ضبابي",
+  pixelate: "بكسلة",
+};
+
+export function ImageEditor({ image, open, onOpenChange, onSave }: ImageEditorProps) {
   const updateImage = useExtractorStore((s) => s.updateImage);
 
 const [ops, setOps] = useState<EditorOp[]>([]);
@@ -85,6 +96,7 @@ const [splitRegions, setSplitRegions] = useState<Array<{
 const [busy, setBusy] = useState(false);
 const [zoom, setZoom] = useState(1);
 const [upscalePercent, setUpscalePercent] = useState(200);
+const [redactStyle, setRedactStyle] = useState<RedactStyle>("black");
 const [disp, setDisp] = useState<DisplayBox | null>(null);
 const [canvasSize, setCanvasSize] = useState<{ w: number; h: number } | null>(null);
 const [paintTick, setPaintTick] = useState(0);
@@ -122,6 +134,8 @@ const [paintTick, setPaintTick] = useState(0);
       setContrast(c && "params" in c ? (c.params as { value: number }).value : 0);
       setSel(null);
       setZoom(1);
+      // الأمان أولاً: الافتراضي عند كل فتح هو التغطية السوداء (لا ضبابية قابلة للعكس)
+      setRedactStyle("black");
     }, 0);
     loadImage(image.dataUrl)
       .then((img) => {
@@ -217,6 +231,23 @@ const selRect = sel
 
   const pushOp = (op: EditorOp) => setOps((prev) => [...prev, op]);
 
+  const opLabel = (o: EditorOp): string => {
+    switch (o.op) {
+      case "crop":
+        return `قص (${Math.round(o.params.x)},${Math.round(o.params.y)} ${Math.round(o.params.w)}×${Math.round(o.params.h)})`;
+      case "bright":
+        return `سطوع ${o.params.value}`;
+      case "contrast":
+        return `تباين ${o.params.value}`;
+      case "upscale":
+        return `تكبير ${o.params.percent}%`;
+      case "redact":
+        return `طمس ${REDACT_STYLE_LABEL[o.params.style]} (${Math.round(o.params.w)}×${Math.round(o.params.h)})`;
+      default:
+        return OP_LABEL[o.op] ?? o.op;
+    }
+  };
+
   const rotateRight = () => {
     // يمين = 3 مرات يسار (المكدس يحفظ rot90 فقط كما في العقد)
     setOps((prev) => [...prev, { op: "rot90" }, { op: "rot90" }, { op: "rot90" }]);
@@ -245,6 +276,34 @@ const selRect = sel
     });
     setSel(null);
     toast.success("أُضيفت عملية القص إلى المكدس");
+  };
+
+  // ---------- إخفاء المعلومات الحساسة (طمس قبل الاستخراج) ----------
+  const redactCount = ops.filter((o) => o.op === "redact").length;
+
+  const applyRedact = () => {
+    if (!selRect || selRect.w < 5 || selRect.h < 5) {
+      toast.warning("اسحب على المعاينة لتحديد المنطقة الحساسة أولاً");
+      return;
+    }
+    pushOp({
+      op: "redact",
+      params: {
+        x: Math.round(selRect.x),
+        y: Math.round(selRect.y),
+        w: Math.round(selRect.w),
+        h: Math.round(selRect.h),
+        style: redactStyle,
+      },
+    });
+    const size = `${Math.round(selRect.w)}×${Math.round(selRect.h)}px`;
+    setSel(null);
+    toast.success(`أُضيف طمس ${REDACT_STYLE_LABEL[redactStyle]} (${size}) — لن يصل للنموذج`);
+  };
+
+  const removeRedactions = () => {
+    setOps((prev) => prev.filter((o) => o.op !== "redact"));
+    toast.info("مُسحت كل مناطق الطمس من المكدس");
   };
 
   const autoCrop = () => {
@@ -290,9 +349,23 @@ const selRect = sel
         const out = await renderOpsToCanvas(img, ops);
         previewUrl = await makeThumb(out.toDataURL("image/png"));
       }
-      updateImage(image.id, { ops: [...ops], previewUrl });
+      if (onSave) {
+        onSave([...ops], previewUrl);
+      } else {
+        // أي تعديل بعد التحسين يجعل نسخته قديمة (خصوصاً الطمس) — تُزال كي لا
+        // تُرسل نسخة محسّنة تسبق إضافة الإخفاء إلى النموذج.
+        const changed = JSON.stringify(ops) !== JSON.stringify(image.ops);
+        updateImage(image.id, {
+          ops: [...ops],
+          previewUrl,
+          ...(changed && image.enhanced ? { enhanced: undefined } : {}),
+        });
+      }
+      const redactions = ops.filter((o) => o.op === "redact").length;
       toast.success(
-        ops.length > 0 ? `تطبيق ${ops.length} عملية — الأصل لم يُلمس` : "لا عمليات — سيستخدم الأصل"
+        ops.length > 0
+          ? `تطبيق ${ops.length} عملية${redactions ? ` (منها ${redactions} طمس)` : ""} — الأصل لم يُلمس`
+          : "لا عمليات — سيستخدم الأصل"
       );
       onOpenChange(false);
     } catch (e) {
@@ -312,6 +385,7 @@ const selRect = sel
           </DialogTitle>
           <DialogDescription>
             العمليات تُطبَّق لحظة «تطبيق/استخراج» فقط — الصورة الأصلية تبقى سليمة دائماً.
+            ويمكنك طمس أي معلومات حساسة فلا تصل إلى النموذج.
           </DialogDescription>
         </DialogHeader>
 
@@ -499,8 +573,90 @@ const selRect = sel
                 </Badge>
               )}
               <span className="text-xs text-muted-foreground">
-                اسحب بالفأرة على المعاينة لرسم مستطيل القص
+                اسحب بالفأرة على المعاينة لرسم مستطيل القص أو الطمس
               </span>
+            </div>
+
+            {/* إخفاء المعلومات الحساسة — الطمس يُطبَّق قبل الإرسال للنموذج */}
+            <div className="rounded-lg border-2 border-rose-300 bg-rose-50/50 p-3 space-y-2 dark:border-rose-900/60 dark:bg-rose-950/20">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <p className="text-sm font-semibold flex items-center gap-1.5">
+                    <ShieldAlert className="h-4 w-4 text-rose-600" />
+                    إخفاء معلومات حساسة قبل الاستخراج
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    اسحب على المعاينة لتحديد المنطقة (رقم هوية، مبلغ، توقيع…) ثم اختر طريقة
+                    الإخفاء. يُطبَّق على الصورة المُرسلة للنموذج فقط — الأصل يبقى سليماً.
+                  </p>
+                </div>
+                <Badge
+                  variant="outline"
+                  className={
+                    redactCount > 0
+                      ? "border-rose-500/50 text-rose-700 dark:text-rose-300 shrink-0"
+                      : "text-muted-foreground shrink-0"
+                  }
+                >
+                  🔒 مناطق مطموسة: {redactCount}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium">طريقة الإخفاء:</span>
+                {(["black", "blur", "pixelate"] as RedactStyle[]).map((s) => (
+                  <Button
+                    key={s}
+                    type="button"
+                    size="sm"
+                    variant={redactStyle === s ? "default" : "outline"}
+                    className={
+                      "min-h-9 " +
+                      (redactStyle === s
+                        ? "bg-rose-600 hover:bg-rose-700 text-white"
+                        : "")
+                    }
+                    onClick={() => setRedactStyle(s)}
+                    title={
+                      s === "black"
+                        ? "تغطية سوداء معتمة — لا يمكن استرجاع المحتوى"
+                        : s === "blur"
+                          ? "ضبابية — قد تُعكس جزئياً بأدوات متقدمة"
+                          : "بكسلة — تُفقد التفاصيل لكنها أضعف من الأسود"
+                    }
+                  >
+                    {s === "black" ? "⬛ أسود (الأكثر أماناً)" : s === "blur" ? "🌫️ ضبابي" : "🧩 بكسلة"}
+                  </Button>
+                ))}
+                <Button
+                  type="button"
+                  size="sm"
+                  className="min-h-9 bg-rose-600 hover:bg-rose-700 text-white"
+                  onClick={applyRedact}
+                  disabled={!selRect || selRect.w < 5 || selRect.h < 5}
+                >
+                  <EyeOff className="h-4 w-4 me-1" /> طمس التحديد
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-9"
+                  onClick={removeRedactions}
+                  disabled={redactCount === 0}
+                >
+                  <X className="h-3.5 w-3.5 me-1" /> مسح كل الطمس
+                </Button>
+                {selRect && selRect.w >= 5 && selRect.h >= 5 && (
+                  <Badge variant="outline" className="border-rose-500/40 text-rose-700 dark:text-rose-300">
+                    سيُطبَّق على {Math.round(selRect.w)}×{Math.round(selRect.h)} px
+                  </Badge>
+                )}
+              </div>
+              <p className="text-[11px] text-muted-foreground leading-relaxed">
+                ⚠️ الأسود يمحو المحتوى نهائياً، والضبابية قد تُعكس جزئياً بأدوات متقدمة.
+                للمعلومات شديدة الحساسية استخدم الأسود. يمكنك حذف أي طمس من شارة المكدس
+                بالأسفل قبل الحفظ.
+              </p>
             </div>
 
             {/* تقسيم الصورة لمناطق متعددة */}
@@ -649,16 +805,27 @@ const selRect = sel
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {ops.map((o, i) => (
-                    <Badge key={i} variant="secondary" className="text-xs">
-                      {o.op === "crop"
-                        ? `قص (${Math.round(o.params.x)},${Math.round(o.params.y)} ${Math.round(o.params.w)}×${Math.round(o.params.h)})`
-                        : o.op === "bright"
-                          ? `سطوع ${o.params.value}`
-                          : o.op === "contrast"
-                            ? `تباين ${o.params.value}`
-                            : o.op === "upscale"
-                              ? `تكبير ${o.params.percent}%`
-                              : (OP_LABEL[o.op] ?? o.op)}
+                    <Badge
+                      key={i}
+                      variant={o.op === "redact" ? "outline" : "secondary"}
+                      className={
+                        "text-xs gap-1 " +
+                        (o.op === "redact"
+                          ? "border-rose-500/50 text-rose-700 dark:text-rose-300"
+                          : "")
+                      }
+                    >
+                      {o.op === "redact" && <EyeOff className="h-3 w-3" />}
+                      {opLabel(o)}
+                      <button
+                        type="button"
+                        onClick={() => setOps((prev) => prev.filter((_, j) => j !== i))}
+                        className="ms-0.5 rounded-full text-muted-foreground hover:text-destructive hover:bg-destructive/15"
+                        aria-label={`حذف ${opLabel(o)} من المكدس`}
+                        title="حذف هذه العملية من المكدس"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
                     </Badge>
                   ))}
                 </div>

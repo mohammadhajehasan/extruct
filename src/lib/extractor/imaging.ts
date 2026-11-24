@@ -22,6 +22,49 @@ function newCanvas(w: number, h: number): HTMLCanvasElement {
   return c;
 }
 
+/** بصمة مكدس العمليات — لمطابقة النسخة المحسّنة مع التعديلات الحالية */
+export function opsFingerprint(ops: EditorOp[]): string {
+  return JSON.stringify(ops);
+}
+
+let filterSupport: boolean | null = null;
+
+/** هل يدعم المتصفح ctx.filter؟ (وإلا نستخدم البكسلة بدل الضبابية حفاظاً على الخصوصية) */
+function supportsCanvasFilter(ctx: CanvasRenderingContext2D): boolean {
+  if (filterSupport !== null) return filterSupport;
+  try {
+    const prev = ctx.filter;
+    ctx.filter = "blur(2px)";
+    filterSupport = ctx.filter !== "none" && ctx.filter !== prev;
+    ctx.filter = prev;
+  } catch {
+    filterSupport = false;
+  }
+  return filterSupport;
+}
+
+/** بكسلة منطقة: تصغير بلا تنعيم ثم تكبير بلا تنعيم — تُفقد تفاصيل النص نهائياً */
+function pixelateRegion(
+  ctx: CanvasRenderingContext2D,
+  source: HTMLCanvasElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): void {
+  const block = Math.max(10, Math.round(Math.min(w, h) / 12));
+  const tw = Math.max(1, Math.round(w / block));
+  const th = Math.max(1, Math.round(h / block));
+  const tmp = newCanvas(tw, th);
+  const tctx = tmp.getContext("2d")!;
+  tctx.imageSmoothingEnabled = false;
+  tctx.drawImage(source, x, y, w, h, 0, 0, tw, th);
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(tmp, 0, 0, tw, th, x, y, w, h);
+  ctx.restore();
+}
+
 /** مستطيل المحتوى (حدود غير بيضاء) للقص التلقائي — يُرجع null إن لم يجد */
 export function findContentRect(canvas: HTMLCanvasElement): { x: number; y: number; w: number; h: number } | null {
   const ctx = canvas.getContext("2d");
@@ -135,6 +178,48 @@ export async function renderOpsToCanvas(img: HTMLImageElement, ops: EditorOp[]):
         canvas = next;
         break;
       }
+      case "redact": {
+        // إخفاء منطقة حساسة قبل الإرسال للنموذج — الأصل يبقى سليماً في dataUrl
+        const x = Math.max(0, Math.round(op.params.x));
+        const y = Math.max(0, Math.round(op.params.y));
+        const w = Math.min(canvas.width - x, Math.round(op.params.w));
+        const h = Math.min(canvas.height - y, Math.round(op.params.h));
+        if (w <= 0 || h <= 0) break;
+        const ctx = canvas.getContext("2d")!;
+        const style = op.params.style;
+        if (style === "pixelate") {
+          pixelateRegion(ctx, canvas, x, y, w, h);
+          break;
+        }
+        if (style === "blur") {
+          // ضبابية حقيقية مع هامش سحب خارج المنطقة كي لا تبهت الحدود،
+          // وإن لم يدعم المتصفح filter نرتدّ للبكسلة (لا نترك المنطقة مكشوفة)
+          if (!supportsCanvasFilter(ctx)) {
+            pixelateRegion(ctx, canvas, x, y, w, h);
+            break;
+          }
+          const blurPx = Math.max(6, Math.round(Math.min(w, h) * 0.12));
+          const margin = Math.ceil(blurPx * 2);
+          const sx = Math.max(0, x - margin);
+          const sy = Math.max(0, y - margin);
+          const ex = Math.min(canvas.width, x + w + margin);
+          const ey = Math.min(canvas.height, y + h + margin);
+          const tmp = newCanvas(ex - sx, ey - sy);
+          tmp.getContext("2d")!.drawImage(canvas, sx, sy, tmp.width, tmp.height, 0, 0, tmp.width, tmp.height);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(x, y, w, h);
+          ctx.clip();
+          ctx.filter = `blur(${blurPx}px)`;
+          ctx.drawImage(tmp, 0, 0, tmp.width, tmp.height, sx, sy, tmp.width, tmp.height);
+          ctx.restore();
+          break;
+        }
+        // black (الافتراضي): تغطية معتمة كاملة — لا يمكن استرجاع ما تحتها
+        ctx.fillStyle = "#000";
+        ctx.fillRect(x, y, w, h);
+        break;
+      }
     }
   }
   return canvas;
@@ -204,16 +289,25 @@ export async function imageToModelB64(src: string): Promise<string> {
 
 /**
  * الصورة الجاهزة للاستخراج (base64 خام بلا بادئة):
- * المحسّنة إن وُجدت، وإلا الأصل بعد تطبيق عمليات المحرر —
- * تُمرّ إجبارياً عبر تسوية الحجم/الترميز لتقليل زمن الاستخراج جذرياً.
+ * المحسّنة إن وُجدت **وبُنيت على نفس مكدس العمليات**، وإلا الأصل بعد تطبيق
+ * عمليات المحرر (ومنها الطمس) — تُمرّ إجبارياً عبر تسوية الحجم/الترميز.
+ *
+ * قاعدة الخصوصية: أي طمس مضاف بعد التحسين يُبطل النسخة المحسّنة، وإلا أُرسلت
+ * نسخة قديمة تحمل المعلومات الحساسة غير المطموسة.
  */
 export async function getExtractB64(item: {
   dataUrl: string;
   ops: EditorOp[];
-  enhanced?: { b64: string } | undefined;
+  enhanced?: { b64: string; opsHash?: string } | undefined;
 }): Promise<string> {
-  const src = item.enhanced?.b64
-    ? b64ToDataUrl(item.enhanced.b64)
+  const hasRedact = item.ops.some((o) => o.op === "redact");
+  const enhancedUsable =
+    !!item.enhanced?.b64 &&
+    (item.enhanced.opsHash !== undefined
+      ? item.enhanced.opsHash === opsFingerprint(item.ops)
+      : !hasRedact);
+  const src = enhancedUsable
+    ? b64ToDataUrl(item.enhanced!.b64)
     : item.ops.length > 0
       ? await renderOpsToDataUrl(item.dataUrl, item.ops)
       : item.dataUrl;

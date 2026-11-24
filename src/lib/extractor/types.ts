@@ -48,6 +48,9 @@ export interface EnhancedImage {
   analysis: AnalysisInfo;
   profile: string;
   ms: number;
+  /** بصمة مكدس العمليات الذي بُنيت عليه هذه النسخة. تمنع إرسال نسخة محسّنة
+   *  قديمة بعد إضافة طمس/قص لاحق — خصوصاً إخفاء المعلومات الحساسة. */
+  opsHash?: string;
 }
 
 export interface PdfPageNative {
@@ -176,11 +179,24 @@ export const CLASS_LABELS_AR: Record<string, string> = {
 };
 
 // عمليات المحرر غير الإتلافي
+/** طريقة إخفاء منطقة حساسة قبل إرسال الصورة للنموذج — الأسود هو الأكثر أماناً */
+export type RedactStyle = "black" | "blur" | "pixelate";
+
 export type EditorOp =
   | { op: "rot90" | "rot180" | "flip_h" | "flip_v" | "autocrop"; params?: never }
   | { op: "crop"; params: { x: number; y: number; w: number; h: number } }
   | { op: "bright" | "contrast"; params: { value: number } }
-  | { op: "upscale"; params: { percent: number } };
+  | { op: "upscale"; params: { percent: number } }
+  | {
+      op: "redact";
+      params: {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        style: RedactStyle;
+      };
+    };
 
 // ---------- 15.10 المرونة الإقليمية ----------
 // تصنيف أخطاء المزودات (لا رسالة عامة "فشل الاتصال") — وفق عقد /providers/health

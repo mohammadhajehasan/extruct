@@ -274,6 +274,15 @@ export function ImageQueue({
                           محرر ✓
                         </Badge>
                       )}
+                      {img.ops.some((o) => o.op === "redact") && (
+                        <Badge
+                          variant="outline"
+                          className="text-[9px] px-1 py-0 border-rose-500/50 text-rose-700 dark:text-rose-300"
+                          title="مناطق مطموسة — لا تُرسل إلى النموذج"
+                        >
+                          🔒 مطموس
+                        </Badge>
+                      )}
                       {img.enhanced && (
                         <Badge
                           variant="outline"
@@ -292,7 +301,7 @@ export function ImageQueue({
                         size="icon"
                         className="h-6 w-6"
                         aria-label={`تحرير ${img.name}`}
-                        title="تحرير (تدوير/قص/سطوع/حدة) — لا يؤثر على البقية"
+                        title="تحرير (تدوير/قص/سطوع/طمس معلومات حساسة) — لا يؤثر على البقية"
                         onClick={() => openEditor(img.id)}
                       >
                         <Pencil className="h-3 w-3" />

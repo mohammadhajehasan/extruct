@@ -25,7 +25,7 @@ import { ImageDropZone, readFileAsDataUrl } from "./image-drop-zone";
 import { CsvGrid } from "./csv-grid";
 import { useExtractorStore, getProviderKey } from "@/lib/extractor/store";
 import { runBenchmark, enhance, dataUrlToB64 } from "@/lib/extractor/api";
-import { getEnhanceB64 } from "@/lib/extractor/imaging";
+import { getExtractB64, getEnhanceB64, opsFingerprint } from "@/lib/extractor/imaging";
 
 export function BenchmarkTab() {
   const images = useExtractorStore((s) => s.images);
@@ -101,6 +101,7 @@ export function BenchmarkTab() {
               analysis: res.analysis,
               profile: res.profile_used,
               ms: res.elapsed_ms,
+              opsHash: opsFingerprint(added.ops),
             },
           });
         } catch {
@@ -131,6 +132,7 @@ export function BenchmarkTab() {
           analysis: res.analysis,
           profile: res.profile_used,
           ms: res.elapsed_ms,
+          opsHash: opsFingerprint(selectedImage.ops),
         },
       });
       toast.success("تحسين سريع مكتمل");
@@ -153,7 +155,9 @@ export function BenchmarkTab() {
     resetBenchmark();
     setBenchmark({ running: true });
     try {
-      const b64 = selectedImage.enhanced?.b64 ?? (await getEnhanceB64(selectedImage));
+      // getExtractB64 يحترم النسخة المحسّنة فقط إن طابقت مكدس العمليات الحالي
+      // (وإلا يطبّق الطمس/العمليات على الأصل) — لا مسار يفلت من الإخفاء.
+      const b64 = await getExtractB64(selectedImage);
       const res = await runBenchmark({
         imageB64: b64,
         models: selectedModels,

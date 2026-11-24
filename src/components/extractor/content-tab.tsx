@@ -26,8 +26,11 @@ import {
   FileSpreadsheet,
   Sparkles,
   PenLine,
+  EyeOff,
+  ShieldAlert,
 } from "lucide-react";
 import { ImageDropZone, readFileAsDataUrl } from "./image-drop-zone";
+import { ImageEditor } from "./image-editor";
 import { useExtractorStore } from "@/lib/extractor/store";
 import { getExtractB64 } from "@/lib/extractor/imaging";
 import { mapPool } from "@/lib/extractor/pool";
@@ -35,11 +38,16 @@ import { smartExtract, failoverNotice, showExtractError } from "@/lib/extractor/
 import { parsePdf, b64ToDataUrl, exportFile } from "@/lib/extractor/api";
 import { textAccuracy } from "@/lib/extractor/accuracy";
 import { AccuracyBadge } from "./accuracy-badge";
+import type { EditorOp } from "@/lib/extractor/types";
 
 interface ContentItem {
   id: string;
   name: string;
   dataUrl: string;
+  /** مكدس المحرر غير الإتلافي — يشمل طمس المعلومات الحساسة */
+  ops: EditorOp[];
+  /** مصغرة بعد تطبيق العمليات (للعرض فقط) */
+  previewUrl?: string;
   text?: string;
   chars?: number;
   elapsedMs?: number;
@@ -62,6 +70,8 @@ export function ContentTab() {
   const [done, setDone] = useState(0);
   const [total, setTotal] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** معرّف العنصر المفتوح في محرر الصورة (طمس/قص/تدوير) */
+  const [editorId, setEditorId] = useState<string | null>(null);
   /** صيغة التصدير الجارية حالياً (زر واحد مفعّل في كل مرة) */
   const [exporting, setExporting] = useState<"csv" | "xlsx" | "docx" | "pdf" | null>(null);
 
@@ -87,6 +97,7 @@ export function ContentTab() {
           id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
           name: f.name,
           dataUrl,
+          ops: [],
         });
       } catch {
         toast.error(`فشل قراءة الملف: ${f.name}`);
@@ -104,6 +115,7 @@ export function ContentTab() {
               id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
               name: `${pdf.name} — صفحة ${page.index + 1}`,
               dataUrl: b64ToDataUrl(page.image_b64),
+              ops: [],
             });
           } else if (page.kind === "text") {
             // نص PDF الأصلي كما هو — دقة 100% بلا نموذج (كما هو، بلا تصحيح)
@@ -112,6 +124,7 @@ export function ContentTab() {
               name: `${pdf.name} — صفحة ${page.index + 1}`,
               dataUrl: "",
               text: page.text,
+              ops: [],
             });
           }
           // kind "native" (جداول متجهة) لا محتوى حُرّاً فيه — تُهمل في هذا الوضع
@@ -136,6 +149,7 @@ export function ContentTab() {
   };
 
   const selected = items.find((i) => i.id === selectedId) ?? null;
+  const editorItem = items.find((i) => i.id === editorId) ?? null;
   const doneCount = useMemo(
     () => items.filter((i) => (i.text || i.merged) && !i.error).length,
     [items]
@@ -173,7 +187,7 @@ export function ContentTab() {
         setTotal(1);
         const imgItems = items.filter((i) => i.dataUrl);
         const imgIdx0 = items.findIndex((i) => i.dataUrl);
-        const b64s = await Promise.all(imgItems.map((i) => getExtractB64({ dataUrl: i.dataUrl, ops: [] })));
+        const b64s = await Promise.all(imgItems.map((i) => getExtractB64(i)));
         if (b64s.length > 0) {
           try {
             const res = await smartExtract({
@@ -236,7 +250,7 @@ export function ContentTab() {
             );
             return;
           }
-          const b64 = await getExtractB64({ dataUrl: item.dataUrl, ops: [] });
+          const b64 = await getExtractB64(item);
           const res = await smartExtract({
             mode: "content",
             imagesB64: [b64],
@@ -537,6 +551,28 @@ export function ContentTab() {
                         {item.text && item.text.trim() !== "" && (
                           <AccuracyBadge value={textAccuracy(item.text)} compact />
                         )}
+                        {item.ops.some((o) => o.op === "redact") && (
+                          <span
+                            className="flex items-center gap-0.5 text-rose-600 dark:text-rose-400"
+                            title="مناطق مطموسة — لا تُرسل إلى النموذج"
+                          >
+                            <EyeOff className="h-3 w-3" /> مطموس
+                          </span>
+                        )}
+                        {item.dataUrl && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditorId(item.id);
+                            }}
+                            className="text-primary hover:underline inline-flex items-center gap-0.5"
+                            aria-label={`تحرير أو طمس ${item.name}`}
+                            title="قص أو طمس معلومات حساسة قبل الاستخراج"
+                          >
+                            <ShieldAlert className="h-3 w-3" /> طمس/تحرير
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -564,6 +600,15 @@ export function ContentTab() {
                   </Label>
                   {selected && (
                     <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setEditorId(selected.id)}
+                        disabled={!selected.dataUrl}
+                        title="قص أو طمس معلومات حساسة قبل الاستخراج — الأصل لا يُلمس"
+                      >
+                        <ShieldAlert className="h-3.5 w-3.5 me-1" /> طمس/تحرير
+                      </Button>
                       <Button size="sm" variant="outline" onClick={() => copyText(selected)} disabled={!selected.text}>
                         <Copy className="h-3.5 w-3.5 me-1" /> نسخ
                       </Button>
@@ -581,18 +626,39 @@ export function ContentTab() {
                 )}
 
                 {selected ? (
-                  <Textarea
-                    value={selected.text ?? ""}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setItems((prev) =>
-                        prev.map((p) => (p.id === selected.id ? { ...p, text: v, chars: v.length } : p))
-                      );
-                    }}
-                    dir="auto"
-                    className="min-h-[50vh] font-mono text-sm leading-relaxed"
-                    placeholder={selected.text ? undefined : "لا نص بعد — اضغط «استخراج المحتوى»"}
-                  />
+                  <div className="space-y-2">
+                    {selected.dataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setEditorId(selected.id)}
+                        className="relative block w-full rounded-lg border bg-muted/20 p-1 text-center hover:border-primary/50"
+                        title="معاينة بعد التعديل/الطمس — انقر للتحرير"
+                      >
+                        <img
+                          src={selected.previewUrl ?? selected.dataUrl}
+                          alt={`معاينة ${selected.name}`}
+                          className="mx-auto max-h-40 w-auto object-contain"
+                        />
+                        {selected.ops.some((o) => o.op === "redact") && (
+                          <span className="absolute top-2 end-2 rounded bg-rose-600/90 px-1.5 py-0.5 text-[10px] text-white">
+                            🔒 يحتوي مناطق مطموسة
+                          </span>
+                        )}
+                      </button>
+                    )}
+                    <Textarea
+                      value={selected.text ?? ""}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setItems((prev) =>
+                          prev.map((p) => (p.id === selected.id ? { ...p, text: v, chars: v.length } : p))
+                        );
+                      }}
+                      dir="auto"
+                      className="min-h-[50vh] font-mono text-sm leading-relaxed"
+                      placeholder={selected.text ? undefined : "لا نص بعد — اضغط «استخراج المحتوى»"}
+                    />
+                  </div>
                 ) : (
                   <div className="min-h-[50vh] flex items-center justify-center text-sm text-muted-foreground">
                     اختر ملفاً من القائمة لعرض النص المستخرج
@@ -624,6 +690,22 @@ export function ContentTab() {
               </CardContent>
             </Card>
           </div>
+
+          {/* محرر الصورة: طمس المعلومات الحساسة/القص قبل الاستخراج */}
+          <ImageEditor
+            image={editorItem}
+            open={!!editorItem}
+            onOpenChange={(o) => {
+              if (!o) setEditorId(null);
+            }}
+            onSave={(ops, previewUrl) => {
+              if (!editorItem) return;
+              setItems((prev) =>
+                prev.map((p) => (p.id === editorItem.id ? { ...p, ops, previewUrl } : p))
+              );
+              setEditorId(null);
+            }}
+          />
 
         </>
       )}

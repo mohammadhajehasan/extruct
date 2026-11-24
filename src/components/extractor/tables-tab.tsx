@@ -46,7 +46,7 @@ import {
   stripMarkedHeaders,
   stripMarkedRows,
 } from "@/lib/extractor/cell-marks";
-import { getExtractB64, getEnhanceB64 } from "@/lib/extractor/imaging";
+import { getExtractB64, getEnhanceB64, opsFingerprint } from "@/lib/extractor/imaging";
 import { smartExtract, failoverNotice, showExtractError } from "@/lib/extractor/failover";
 import {
   parsePdf,
@@ -279,6 +279,7 @@ export function TablesTab() {
           analysis: res.analysis,
           profile: res.profile_used,
           ms: res.elapsed_ms,
+          opsHash: opsFingerprint(item.ops),
         },
       });
       toast.success(`تحسين مكتمل بـ${res.elapsed_ms}ms — بروفايل: ${res.profile_used}`);
