@@ -106,6 +106,7 @@ async function pyFetch<T = Json>(path: string, options: RequestInit = {}): Promi
       );
     }
     const msg =
+      (json && typeof json.error_ar === "string" && json.error_ar) ||
       (json && typeof json.error === "string" && json.error) ||
       `فشل الاتصال بخدمة الاستخراج (${res.status})`;
     // 15.10: خطأ مزود مصنّف (geo_blocked/auth_invalid/...) — نحمل error_ar وتفاصيل السلسلة للواجهة

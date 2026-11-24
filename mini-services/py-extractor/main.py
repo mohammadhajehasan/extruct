@@ -320,7 +320,8 @@ async def providers_quota(req: QuotaReq):
         providers.check_provider_quota, req.base_url, req.api_key, float(req.timeout))
     audit.log("provider.quota", target=ping.get("host") or "",
               details={"status": ping.get("status"), "exhausted": ping.get("exhausted")})
-    return {"ok": True, **ping}
+    # ok=True تعني أن الفحص نفسه نجح؛ نتيجة الفحص (unsupported/error/active) في status
+    return {**ping, "ok": True}
 
 
 class TokenLimitReq(BaseModel):
