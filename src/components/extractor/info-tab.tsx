@@ -1,6 +1,8 @@
 "use client";
 
+import type { ReactNode } from "react";
 import {
+  Badge,
   Card,
   CardContent,
   CardDescription,
@@ -9,62 +11,387 @@ import {
 } from "./ui-bundle";
 import {
   ScanText,
-  Upload,
   BarChart3,
   CarFront,
+  ArrowUpFromLine,
   Scale,
   SearchCheck,
   AlertTriangle,
   Settings2,
   ClipboardCheck,
   Download,
+  BookOpen,
+  Phone,
+  ShieldAlert,
+  ShieldCheck,
+  FileText,
+  Sparkles,
+  Merge,
+  Gauge,
+  Wallet,
+  Globe,
+  GraduationCap,
+  ScrollText,
+  Moon,
 } from "lucide-react";
 
-export function InfoTab() {
-  const sections = [
-    {
-      icon: <ScanText className="h-5 w-5 text-primary" aria-hidden />,
-      title: "نظرة عامة على النظام",
-      desc:
-        "المستخرج الأسطوري v7.1 هو نظام محلي يستخرج الجداول ومعلومات السيارات (🚗 13 حقلاً ميكانيكياً) من صور الأقلام المسحوبة وملفات PDF. يعتمد على نماذج رؤية ذكاء اصطناعي متعددة مع خيار failover بين المزودات ويدعم Ollama محلياً كخيار أخير.",
-    },
-    {
-      icon: <Upload className="h-5 w-5 text-primary" aria-hidden />,
-      title: "كيفية الاستخدام",
-      desc: "حمّل صورة أو ملف PDF من خلال منطقة السحب أو زر التحميل، ثم اختر التبويب. استخرج الجداول أو صنّف الميكانيك خطوة بخطوة، وستظهر الأخطاء في «الأفلاس» مع زر إعادة المحاولة.",
-    },
-    {
-      icon: <BarChart3 className="h-5 w-5 text-primary" aria-hidden />,
-      title: "📊 الجداول",
-      desc: "يستخرج الجداول من كل صورة. الخلايا غير المقروءة (UNCLEAR) تُرسل تلقائياً إلى «التدقيق» لتدريب النظام.",
-    },
-    {
-      icon: <CarFront className="h-5 w-5 text-primary" aria-hidden />,
-      title: "🚗 الميكانيك",
-      desc: "يصنّف الوجوه، يجمعها في مجموعات، ثم يستخرج 13 الحقل الميكانيكية مع التحقق من صلاحية الشاسيه (VIN).",
-    },
-    {
-      icon: <Scale className="h-5 w-5 text-primary" aria-hidden />,
-      title: "⚖️ مقارنة النماذج",
-      desc: "يقارن بين نماذج متعددة على نفس الصور ويحدد أدق نموذج بالإجماع.",
-    },
-    {
-      icon: <SearchCheck className="h-5 w-5 text-primary" aria-hidden />,
-      title: "🔍 التدقيق",
-      desc: "قائمة مراجعة للخلايا/الحقول ذات الثقة المنخفضة — علّم النظام الحقيقة لتحسين دقته تلقائياً.",
-    },
-    {
-      icon: <AlertTriangle className="h-5 w-5 text-primary" aria-hidden />,
-      title: "⚠️ الأفلاس",
-      desc: "تسجيل الفشل مع إمكانية معاينة الصورة وإعادة المحاولة. يدعم إعادة محاولة مجموعات الوجوه.",
-    },
-    {
-      icon: <Settings2 className="h-5 w-5 text-primary" aria-hidden />,
-      title: "⚙️ الإعدادات",
-      desc: "تكوين المزود، المفتاح، معدل DPI، التوازي، وسلسلة التراجع (failover) بين المزودات والـOllama المحلي.",
-    },
-  ];
+interface Feature {
+  icon: ReactNode;
+  title: string;
+  desc: string;
+  items?: string[];
+  tone?: "rose";
+}
 
+// التبويبات العشرة — كل تبويب وشرحه وخطوات استخدامه
+const tabFeatures: Feature[] = [
+  {
+    icon: <BarChart3 className="h-5 w-5 text-primary" aria-hidden />,
+    title: "📊 الجداول",
+    desc:
+      "قلب النظام: يستخرج الجداول من صورة واحدة أو دفعة صور وملفات PDF ويحوّلها إلى شبكة قابلة للتصحيح والتصدير.",
+    items: [
+      "ارفع عدة صور وملفات PDF معاً؛ جداول PDF النصية تُستخرج أصلية بدقة 100% بلا نموذج، والممسوحة تُضاف كصور.",
+      "فعّل «جميع الصور = جدول واحد» لدمج صفحات المستند نفسه في استخراج واحد، أو استخرج كل صورة على حدة.",
+      "«دمج وإزالة التكرار» ينظّف الصفوف المكررة بين النتائج قبل التصدير.",
+      "الخلايا غير المقروءة/غير المؤكدة تُعلَّم وتُضاف تلقائياً إلى 🔍 التدقيق.",
+      "حرّر أي صورة (تدوير/قص/تحسين/طمس) قبل الاستخراج، ثم صدّر CSV أو Excel أو Word أو PDF، أو انسخ CSV.",
+      "عند وجود فشل سابق يتحول الزر إلى «إعادة محاولة الصفحات الفاشلة» بدل إعادة كل شيء.",
+    ],
+  },
+  {
+    icon: <CarFront className="h-5 w-5 text-primary" aria-hidden />,
+    title: "🚗 الميكانيك",
+    desc:
+      "مسار من ثلاث خطوات: رفع الوثائق ← تصنيف وتجميع الوجوه ← سجل مركبة واحد بالحقول الثلاثة عشر.",
+    items: [
+      "ارفع وجوه كروت الميكانيك وبيانات القيد ورخص السير وسندات التمليك (صور/PDF) ورتّبها بالسحب.",
+      "تصنيف تلقائي لنوع كل وثيقة مع نسبة ثقة — راجع التصنيف لأنه يحدد التجميع الصحيح.",
+      "تجميع الوجوه بالباركود عند توفره وإلا بالتجاور، مع إمكانية تعديل المجموعات.",
+      "استخراج 13 حقلاً: رمز المركبة، الهيكل، المحرك، السعة، تاريخ الصنع، الفئة، اللوحة، الصانع، الطراز، الوقود، المحافظة، الركاب، النوع.",
+      "تحقق VIN في عمود جانبي لا يعدّل الرقم نفسه؛ التعارض والثقة المنخفضة يُعلَّمان REVIEW/MED وينقران للتدقيق.",
+      "تصدير السجلات CSV أو Excel أو Word أو PDF.",
+    ],
+  },
+  {
+    icon: <ArrowUpFromLine className="h-5 w-5 text-primary" aria-hidden />,
+    title: "🚀 رفع الدقة",
+    desc:
+      "للصور منخفضة الدقة أو الممسوحة بجودة ضعيفة — تكبير وتنقية مقصودان قبل الاستخراج لتحسين قراءة النص الصغير.",
+    items: [
+      "دقة مستهدفة 150 / 200 / 300 / 400 مع تقدير دقة الصورة الأصلية قبل الرفع.",
+      "بروفايل تنقية: تغميق ووضوح (افتراضي)، وثيقة رسمية (يحمي الأختام)، يدوي آمن، أو بدون تنقية (تكبير فقط).",
+      "مقارنة قبل/بعد بشريط منزلق، وتنزيل الصورة المحسّنة أو تنزيل الكل.",
+      "«إرسال للاستخراج» يضيف النسخ المحسّنة مباشرة إلى طابور الجداول.",
+      "صفحات PDF الممسوحة تُضاف كصور؛ الصفحات النصية لا تحتاج رفع دقة.",
+    ],
+  },
+  {
+    icon: <ScanText className="h-5 w-5 text-primary" aria-hidden />,
+    title: "📝 استخراج المحتوى",
+    desc:
+      "استخراج كل النص الظاهر حرفياً بلا تصحيح من الصور وملفات PDF — للعقود والكتب والمعاملات والنصوص العامة.",
+    items: [
+      "عدة صور وملفات PDF دفعة واحدة؛ الصفحات النصية تُقرأ أصلية والممسوحة تُعالج كنموذج رؤية.",
+      "«كل العناصر = مستند واحد» يرسل الدفعة برسالة واحدة ويضع النص الموحّد في العنصر الأول.",
+      "وضع «المستند مكتوب بخط اليد» يقرأ حرفاً حرفاً ويعلّم غير المقروء UNCLEAR وغير المؤكد UNCERTAIN.",
+      "صدّر CSV أو Excel أو Word أو PDF، أو نزّل كل عنصر كـ TXT، أو انسخ النص إلى الحافظة.",
+      "النص قابل للتحرير قبل التنزيل، ونسبة الدقة تقديرية تتحدث أثناء تعديلك.",
+      "لكل عنصر زر «طمس/تحرير» لإخفاء معلومات حساسة أو قص الصورة قبل الاستخراج.",
+    ],
+  },
+  {
+    icon: <Scale className="h-5 w-5 text-primary" aria-hidden />,
+    title: "⚖️ مقارنة النماذج",
+    desc:
+      "سباق على صورة واحدة لاختيار أدق نموذج قبل الاعتماد عليه في الدفعات الكبيرة.",
+    items: [
+      "صورة واحدة (مع تحسين سريع تلقائي) وحتى 3 نماذج في السباق لتوفير الكلفة.",
+      "اختر من النماذج المتاحة مباشرة أو أضف اسم نموذج يدوياً.",
+      "النتيجة: الفائز + درجات كل نموذج + مصفوفة توافق بينها + تقرير CSV.",
+      "«اعتماد الفائز كنموذج الجلسة» يضبط النموذج تلقائياً في الإعدادات.",
+      "السباق بين نموذجين مجانيين = بلا كلفة تقريباً.",
+    ],
+  },
+  {
+    icon: <SearchCheck className="h-5 w-5 text-primary" aria-hidden />,
+    title: "🔍 التدقيق",
+    desc:
+      "طابور المراجعة البشري: كل ما لم يتأكد منه النموذج ينتظر قرارك بدل أن يمرّ خطأً.",
+    items: [
+      "يُغذّى تلقائياً من خلايا الجداول (UNCLEAR / UNCERTAIN) وحقول الميكانيك (REVIEW / MED).",
+      "إحصاءات: عدد العناصر، نسبتها من إجمالي الحقول، وعدد تصحيحات قاعدة المعرفة المكتسبة.",
+      "اعتمد القيمة كما هي، أو أدخل الصحيح واضغط «تصحيح وتعليم» لتحديث قاعدة المعرفة.",
+      "تكبير الصورة المرتبطة لتقرأ القيمة بنفسك قبل الحكم.",
+      "يمكن التصحيح مباشرة من شبكة الجداول أو الميكانيك (Enter للحفظ، Esc للإلغاء).",
+      "الهدف: أقل من 10% من الحقول — المؤشر يكتمل عند بلوغ هذا الحد.",
+    ],
+  },
+  {
+    icon: <AlertTriangle className="h-5 w-5 text-primary" aria-hidden />,
+    title: "⚠️ الأفلاس",
+    desc:
+      "سجل الفشل الشفاف: لماذا فشلت الصفحة، وماذا جرّب النظام قبل أن يستسلم.",
+    items: [
+      "يسجّل نوع الخطأ ورسالته العربية وتفاصيل كل مزود جُرّب مع الوقت.",
+      "معاينة الصورة بنقرة واحدة قبل إعادة المحاولة.",
+      "«إعادة» تعيد استخراج الصورة نفسها بالإعدادات الحالية وسلسلة التراجع.",
+      "حذف فشل واحد أو مسح الكل، وشارة العدد تظهر على التبويب.",
+      "حتى في وضع الدمج تُسجَّل الصفحات الفاشلة هنا ولا تضيع في رسالة عابرة.",
+    ],
+  },
+  {
+    icon: <Settings2 className="h-5 w-5 text-primary" aria-hidden />,
+    title: "⚙️ الإعدادات",
+    desc:
+      "مركز التحكم: المزود والنموذج، الرصيد والحصص، معالجة الصور، والمرونة بين المزودات.",
+    items: [
+      "المزود وbase_url والنموذج ومفتاح API لكل مزود، مع «فحص المفتاح» و«فحص الرصيد» (المتبقي/المستهلك).",
+      "بطاقة التوكنز: التوكنز الكلي، الحصة الكاملة، المستهلك، المتبقي — وحصة مستقلة لكل نموذج بزر «+ حصة».",
+      "مزودات مخصصة وإضافة نماذج يدوياً، وفحص حالة المزودات إقليمياً.",
+      "بروفايل التحسين الافتراضي، دقة ترميز صفحات PDF الممسوحة (150/200/300)، وعدد المسارات المتوازية (1–6).",
+      "«إجماع نموذجين» للتصويت على كل خلية، وسلسلة تراجع تلقائي عند فشل المزود (Ollama المحلي آخر حلقة).",
+      "قاعدة المعرفة KB وآخر 50 حدثاً في السجل التدقيقي (وقت/حدث/هدف/نموذج).",
+      "الإعدادات تُحفظ في هذا المتصفح فقط، ولا تُحفظ الصور أو النتائج بعد إغلاق الصفحة.",
+    ],
+  },
+  {
+    icon: <BookOpen className="h-5 w-5 text-primary" aria-hidden />,
+    title: "📘 معلومات",
+    desc:
+      "هذا الدليل: خريطة كل التبويبات والميزات، قاموس الرموز والشارات، خطوات البدء، وملاحظات الخصوصية.",
+    items: [
+      "اقرأ قسم «الميزات المشتركة» لمعرفة ما يعمل في كل التبويبات (المحرر، الطمس، التصدير، الدمج، الحصص…).",
+      "راجع قاموس الرموز قبل مراجعة النتائج لتفهم معنى كل شارة.",
+    ],
+  },
+  {
+    icon: <Phone className="h-5 w-5 text-primary" aria-hidden />,
+    title: "📞 تواصل",
+    desc:
+      "بيانات المطور المهندس أحمد الفرحات للدعم الفني والملاحظات واقتراح الميزات.",
+    items: [
+      "هاتف/واتساب: +963991758886",
+      "البريد: ahmadalfarahat099175@gmail.com",
+    ],
+  },
+];
+
+// ميزات تعمل عبر أكثر من تبويب — كانت غير مشروحة سابقاً
+const sharedFeatures: Feature[] = [
+  {
+    icon: <ShieldAlert className="h-5 w-5 text-rose-600" aria-hidden />,
+    title: "🔒 محرر الصور والطمس قبل الإرسال",
+    desc:
+      "محرر غير إتلافي فوق الصورة الأصلية: الأصل لا يُلمس أبداً، والعمليات تُطبَّق لحظة المعاينة/التحسين/الاستخراج فقط.",
+    tone: "rose",
+    items: [
+      "تدوير، قلب أفقي/رأسي، قص تلقائي للهوامش أو قص يدوي، سطوع، تباين، تكبير، وتحديد كامل الصورة.",
+      "مكدس عمليات مرئي: كل عملية قابلة للحذف (×) قبل الحفظ، وزر «مسح كل العمليات» للرجوع للأصل.",
+      "طمس المناطق الحساسة: اسحب على المعاينة لتحديد المنطقة ثم اختر أسود (الأكثر أماناً) / ضبابي / بكسلة.",
+      "الأسود يمحو المحتوى نهائياً؛ الضبابية قد تُعكس جزئياً بأدوات متقدمة، والبكسلة أضعف من الأسود.",
+      "إن لم يدعم المتصفح الضبابية تُستخدم البكسلة تلقائياً بدل ترك المنطقة مكشوفة.",
+      "الطمس يُطبَّق على ما يُرسل للنموذج فقط — الصورة الأصلية تبقى سليمة وقابلة للاسترجاع.",
+      "حارس خصوصية: أي تعديل بعد التحسين يُبطل النسخة المحسّنة القديمة تلقائياً حتى لا تُرسل نسخة غير مطموسة.",
+      "شارة 🔒 مطموس على المصغّرة وعدّاد «مناطق مطموسة: N» داخل المحرر.",
+    ],
+  },
+  {
+    icon: <FileText className="h-5 w-5 text-primary" aria-hidden />,
+    title: "📄 معالجة PDF الذكية",
+    desc:
+      "الملف الواحد قد يحتوي صفحات نصية وأخرى ممسوحة — النظام يتعامل مع كل صفحة بالطريقة الأنسب.",
+    items: [
+      "PDF نصي: جداول/نص أصلي يُستخرج مباشرة بدقة 100% وبلا استهلاك نموذج.",
+      "PDF ممسوح: تُرمَّز صفحاته كصور بدقة تختارها (150/200/300) وتُضاف للطابور.",
+      "حماية الذاكرة: الملفات الضخمة تُرفض برسالة عربية قبل المعالجة إن تجاوزت الذاكرة المتاحة.",
+      "صفحات PDF تدخل الطابور مثل الصور: ترتيب، تحرير، طمس، تحسين، ثم استخراج.",
+      "ملف نصي بلا جداول يوجّهك إلى تبويب «استخراج المحتوى» بدل انتظار نموذج بلا فائدة.",
+    ],
+  },
+  {
+    icon: <Sparkles className="h-5 w-5 text-primary" aria-hidden />,
+    title: "✨ التحسين قبل الاستخراج",
+    desc:
+      "تحسين تلقائي للتباين والحدة حسب تحليل الصورة، مع خطة معالجة مرئية وأسباب كل خطوة.",
+    items: [
+      "بروفايلات جاهزة: تغميق ووضوح، وثيقة رسمية (يحمي الأختام)، يدوي آمن، عالية الضوضاء، وثيقة قديمة…",
+      "يعالج الانعكاس والظلال والبهتان ويحسّن قابلية قراءة النص الصغير.",
+      "يمكن تحسين صورة واحدة أو دفعة كاملة، ثم الاستخراج من النسخة المحسّنة.",
+      "«خطة التحسين» تعرض الخطوات والأسباب، و«محسّن ✓» تعني أن النسخة صالحة لمكدس العمليات الحالي.",
+      "عند تغيير أي عملية في المحرر تُعاد الحسبة من الأصل مع العمليات لضمان تطبيق الطمس.",
+    ],
+  },
+  {
+    icon: <Download className="h-5 w-5 text-primary" aria-hidden />,
+    title: "📤 التصدير الموحّد (4 صيغ)",
+    desc:
+      "نفس ملفات الإخراج في الجداول والمحتوى والميكانيك: CSV وExcel وWord وPDF، يُبنى الملف عبر خدمتك ثم يُنزَّل من المتصفح.",
+    items: [
+      "CSV للنظام الخارجي، Excel للجداول، Word للمستندات، PDF للأرشفة والطباعة.",
+      "في المحتوى إضافةً إلى ذلك: TXT لكل عنصر، «تنزيل الكل»، ونسخ النص للحافظة.",
+      "بادئة UNCERTAIN تُزال من الملفات النهائية، بينما تبقى UNCLEAR ظاهرة لأنها تعني «غير مقروء» فعلاً.",
+      "الجدول المصدَّر يحافظ على ترتيب الأعمدة المنطقي (العمود الأول هو أقصى يمين الجدول الأصلي).",
+      "يُنبّهك النظام بعدد القيم غير المؤكدة التي صُدّرت كما هي حتى تراجعها لاحقاً.",
+    ],
+  },
+  {
+    icon: <Merge className="h-5 w-5 text-primary" aria-hidden />,
+    title: "🧩 الدمج وإزالة التكرار",
+    desc:
+      "هناك دمجان مختلفان: دمج الاستخراج (رسالة واحدة) ودمج النتائج (تنظيف الصفوف المكررة).",
+    items: [
+      "«جميع الصور = جدول واحد»: يرسل كل صور الطابور في استخراج واحد كجدول واحد — مناسب لصفحات مستند واحد.",
+      "عند نجاح الدمج تُستبدل النتائج الفردية/المدمجة السابقة، وعند الفشل تُسجَّل الصفحات في الأفلاس.",
+      "«دمج وإزالة التكرار» بعد الاستخراج: يزيل الصفوف المكررة عبر كل النتائج (وليس المتلاصقة فقط).",
+      "في المحتوى: «كل العناصر = مستند واحد» يضع النص الموحّد في العنصر الأول.",
+    ],
+  },
+  {
+    icon: <Gauge className="h-5 w-5 text-primary" aria-hidden />,
+    title: "🎯 الغموض مُعلَّم… لا مُخمَّن",
+    desc:
+      "النموذج ممنوع من التخمين: إما قيمة حرفية، أو علامة غموض واضحة تراجعها أنت.",
+    items: [
+      "UNCLEAR = خلية غير مقروءة، وUNCERTAIN:القيمة = قيمة مرجّحة غير مؤكدة (تُعرض القيمة وتُزال البادئة عند التصدير).",
+      "الشرطات المنفردة (----) تُطبَّع إلى UNCLEAR لأنها غموض وليست قيمة.",
+      "REVIEW = تعارض أو ثقة منخفضة في الميكانيك، وMED = ثقة متوسطة تحتاج مراجعة.",
+      "الخلايا المعلَّمة تُلوَّن أحمر/كهرماني، والنقر عليها يضيفها إلى التدقيق.",
+      "نسبة الدقة تقديرية (تعتمد على عدد UNCLEAR وUNCERTAIN) — إشارة للمراجعة وليست ضماناً.",
+    ],
+  },
+  {
+    icon: <Wallet className="h-5 w-5 text-primary" aria-hidden />,
+    title: "💰 الرصيد وحصص التوكنز",
+    desc:
+      "شفافية الكلفة: رصيد مالي عند توفره، وعدّاد توكنز محلي لكل مزود/نموذج، وحصة اختيارية لكل نموذج.",
+    items: [
+      "«فحص الرصيد» يعرض المتبقي والمستهلك والعملة، ويحذّر عند استنزاف الرصيد.",
+      "بطاقة التوكنز: التوكنز الكلي، الحصة الكاملة، المستهلك، المتبقي — محسوبة من الاستدعاءات الفعلية.",
+      "«+ حصة» بجانب أي نموذج يحدد حصته الكاملة (مثلاً شهرية) فيظهر المستهلك والمتبقي لكل نموذج.",
+      "البوابات التي لا تعلن حصتها تظهر «غير معلن» بدل رقم وهمي — لا تخمين.",
+      "العدّاد والسجل محليان في خدمتك، ولا يعتمدان على تصريح المزود.",
+    ],
+  },
+  {
+    icon: <Globe className="h-5 w-5 text-primary" aria-hidden />,
+    title: "🌐 المرونة بين المزودات (Failover)",
+    desc:
+      "إذا سقط مزود أو حُظر جغرافياً أو بلغ حد المعدل، ينتقل النظام تلقائياً للمزود التالي.",
+    items: [
+      "سلسلة تراجع تُجرَّب بالترتيب، وآخر حلقة Ollama المحلي المستقل عن أي قيود خارجية.",
+      "مفتاح غير صحيح يوقف السلسلة وينبّهك فوراً بدل الدوران العبثي على مزودات لا تملك مفاتيحها.",
+      "فحص حالة المزودات إقليمياً (متاح/محظور) بلا إرسال مفاتيح.",
+      "إعادة محاولة تلقائية بضغط أخف إذا رفض المزود حجم الصورة أو عدد الصور.",
+      "عند نجاح مزود بديل يظهر تنبيه يوضح من نجح ومن فشل قبله.",
+    ],
+  },
+  {
+    icon: <GraduationCap className="h-5 w-5 text-primary" aria-hidden />,
+    title: "🎓 قاعدة المعرفة (تعلّم من تصحيحاتك)",
+    desc:
+      "كل تصحيح تؤكده يُخزَّن كقاعدة معرفة (نطاق/حقل/خطأ/صحيح) ليستفيد منه الاستخراج لاحقاً.",
+    items: [
+      "«تصحيح وتعليم» في التدقيق يحدّث القيمة ويضيف القاعدة في خطوة واحدة.",
+      "إحصاءات KB في الإعدادات والتدقيق: الإدخالات، التصحيحات المكتسبة، وأكثر الحقول تعلّماً.",
+      "التصحيح المباشر من شبكة الجداول/الميكانيك يغذّي نفس القاعدة.",
+      "قاعدة المعرفة نصية فقط — لا تُخزَّن صور ولا مفاتيح.",
+    ],
+  },
+  {
+    icon: <ScrollText className="h-5 w-5 text-primary" aria-hidden />,
+    title: "🕵️ السجل التدقيقي والخصوصية",
+    desc:
+      "سجل شفاف لآخر 50 عملية، وضوابط واضحة لما يُحفظ وما لا يُحفظ.",
+    items: [
+      "يسجّل extract/export/enhance/benchmark/learn مع الوقت والهدف والنموذج — بلا مفاتيح أو صور.",
+      "الإعدادات فقط تُحفظ في هذا المتصفح (localStorage)؛ الصور والنتائج تبقى في الجلسة وتختفي عند إغلاق الصفحة.",
+      "الصور تُرسل إلى خدمة الاستخراج التي تشغّلها، ومنها إلى مزود النموذج الذي اخترته أنت فقط.",
+      "الطمس يُطبَّق قبل الإرسال، والأصل يبقى سليماً في ذاكرة المتصفح.",
+      "يمكنك مسح طابور التدقيق أو الأفلاس أو الصور في أي وقت من أزرار «مسح الكل».",
+    ],
+  },
+  {
+    icon: <Moon className="h-5 w-5 text-primary" aria-hidden />,
+    title: "🖥️ الواجهة وحالة الخدمة",
+    desc:
+      "تفاصيل صغيرة تصنع فرقاً في الاستخدام اليومي.",
+    items: [
+      "مؤشر حالة الخدمة في الترويسة يُفحص كل 15 ثانية ويعرض إصدار الخدمة عند الاتصال.",
+      "زر الوضع الليلي/النهاري في الترويسة.",
+      "انقر نقراً مزدوجاً على أي مصغّرة لفتح العارض مع تكبير/تصغير/ملاءمة/تنزيل.",
+      "اسحب المصغّرات لإعادة ترتيب الصفحات، أو استخدم أزرار النقل — الترتيب يحدد ترتيب الصفوف والدمج.",
+      "شارات عدد على 🔍 التدقيق و⚠️ الأفلاس تُظهر ما ينتظرك دون فتح التبويب.",
+      "التبويبات تحفظ حالتها عند التنقل — لا تفقد طابورك أو نتائجك.",
+      "رسائل نجاح/خطأ عربية واضحة، وتصميم متجاوب للشاشات الصغيرة.",
+    ],
+  },
+];
+
+// قاموس الرموز والشارات
+const symbols: { badge: string; meaning: string }[] = [
+  { badge: "UNCLEAR", meaning: "خلية غير مقروءة — تبقى ظاهرة حتى بعد التصدير لتراجعها." },
+  {
+    badge: "UNCERTAIN:قيمة",
+    meaning: "قيمة مرجّحة غير مؤكدة — تُعرض القيمة وتُزال البادئة من الملفات المصدَّرة.",
+  },
+  { badge: "REVIEW", meaning: "تعارض أو ثقة منخفضة في الميكانيك — تحتاج مراجعة بشرية." },
+  { badge: "MED", meaning: "ثقة متوسطة في الميكانيك — راجعها عند الحساسية العالية." },
+  { badge: "محرر ✓", meaning: "للصورة عمليات في المحرر (غير إتلافية) وستُطبَّق عند الإرسال." },
+  { badge: "🔒 مطموس", meaning: "الصورة تحتوي مناطق مخفية قبل الإرسال — لن يراها النموذج." },
+  { badge: "محسّن ✓", meaning: "توجد نسخة محسّنة صالحة لمكدس العمليات الحالي." },
+  { badge: "فشل ⚠", meaning: "فشلت آخر محاولة استخراج — راجع التفاصيل في الأفلاس." },
+  { badge: "PDF نصي ✓ 100%", meaning: "جداول مأخوذة من نص PDF الأصلي بلا نموذج." },
+  { badge: "≈ دقة", meaning: "نسبة تقديرية من علامات الغموض — ليست ضماناً لدقة كل قيمة." },
+];
+
+const quickSteps: string[] = [
+  "شغّل خدمة الاستخراج وتأكد أن مؤشر الترويسة أخضر (الخدمة متصلة) مع رقم الإصدار.",
+  "من ⚙️ الإعدادات: اختر المزود والنموذج وأدخل المفتاح، ثم «فحص المفتاح» و«فحص الرصيد». اختياري: حدّد حصة توكنز لكل نموذج.",
+  "ارفع صوراً أو PDF في التبويب المناسب. للنصوص الصغيرة أو الصور منخفضة الدقة ابدأ من 🚀 رفع الدقة.",
+  "قبل الاستخراج: حرّر الصورة عند الحاجة (قص/تدوير/تحسين) واطمس أي معلومات حساسة.",
+  "استخرج. في الجداول فعّل «جميع الصور = جدول واحد» إذا كانت الصفحات لمستند واحد.",
+  "راجع الخلايا المعلَّمة من الشبكة مباشرة أو من 🔍 التدقيق، ثم اعتمد أو صحّح وعلّم.",
+  "صدّر CSV / Excel / Word / PDF. إذا فشلت صفحة، راجع ⚠️ الأفلاس واضغط «إعادة».",
+  "لاختيار أفضل نموذج قبل الدفعات الكبيرة: ⚖️ مقارنة النماذج ثم «اعتماد الفائز».",
+];
+
+const notes: string[] = [
+  "🔒 الخصوصية أولاً: الطمس غير إتلافي ويُطبَّق على ما يُرسل للنموذج فقط. للمعلومات شديدة الحساسية استخدم «أسود» لأن الضبابية قد تُعكس جزئياً.",
+  "لا تُحفظ الصور أو النتائج بعد إغلاق الصفحة — احفظ ما تحتاجه بالتصدير قبل الإغلاق. الإعدادات وحدها محفوظة في المتصفح.",
+  "الغموض يُعلَّم ولا يُخمَّن، ونسبة الدقة تقديرية. راجع دائماً الأرقام والهويات والمبالغ قبل الاعتماد عليها.",
+  "حصص التوكنز اختيارية ويحددها المستخدم لأن كثيراً من البوابات لا تعلن حصتها — «غير معلن» ليس خطأً.",
+  "عند استخدام خدمة بعيدة (مثل Render) تنتقل الصور من متصفحك إلى خدمتك أنت، ثم إلى مزود النموذج المختار — لا طرف ثالث خارج هذه السلسلة.",
+  "إذا رفض المزود الصورة أو انقطع الاتصال، لن تضيع المحاولة: تُسجَّل في الأفلاس مع كل مزود جُرّب.",
+];
+
+function SectionHeading({
+  id,
+  icon,
+  title,
+  count,
+}: {
+  id: string;
+  icon: ReactNode;
+  title: string;
+  count?: number;
+}) {
+  return (
+    <div id={id} className="flex items-center gap-2 pt-2 scroll-mt-24">
+      <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 shrink-0">
+        {icon}
+      </div>
+      <h2 className="text-lg font-bold">{title}</h2>
+      {count !== undefined && (
+        <Badge variant="secondary" className="text-xs tabular-nums">
+          {count}
+        </Badge>
+      )}
+    </div>
+  );
+}
+
+export function InfoTab() {
   return (
     <div className="space-y-6" dir="rtl">
       <div className="flex items-center gap-3">
@@ -74,76 +401,185 @@ export function InfoTab() {
         <div>
           <h1 className="text-2xl font-bold">📘 دليل المستخدم والمعلومات</h1>
           <p className="text-sm text-muted-foreground">
-            نظام المستخرج الأسطوري — كل ما تحتاجه معرفته للبدء
+            كل تبويب وكل ميزة في المستخرج الأسطوري v7.1 — شرحها وكيفية استخدامها
           </p>
         </div>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2">
-        {sections.map((s) => (
-          <Card key={s.title}>
-            <CardHeader className="pb-3">
+      {/* فهرس سريع */}
+      <Card>
+        <CardContent className="p-4 space-y-2">
+          <p className="text-sm font-semibold">محتويات الدليل</p>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href="#tabs-guide"
+              className="rounded-full border bg-muted/40 px-3 py-1 text-xs hover:border-primary/50 hover:text-primary min-h-9 inline-flex items-center"
+            >
+              🧭 التبويبات العشرة
+            </a>
+            <a
+              href="#shared-features"
+              className="rounded-full border bg-muted/40 px-3 py-1 text-xs hover:border-primary/50 hover:text-primary min-h-9 inline-flex items-center"
+            >
+              🧰 الميزات المشتركة
+            </a>
+            <a
+              href="#symbols"
+              className="rounded-full border bg-muted/40 px-3 py-1 text-xs hover:border-primary/50 hover:text-primary min-h-9 inline-flex items-center"
+            >
+              🏷️ الرموز والشارات
+            </a>
+            <a
+              href="#quick-start"
+              className="rounded-full border bg-muted/40 px-3 py-1 text-xs hover:border-primary/50 hover:text-primary min-h-9 inline-flex items-center"
+            >
+              ⚡ خطوات البدء
+            </a>
+            <a
+              href="#notes"
+              className="rounded-full border bg-muted/40 px-3 py-1 text-xs hover:border-primary/50 hover:text-primary min-h-9 inline-flex items-center"
+            >
+              🔒 الخصوصية والملاحظات
+            </a>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            النظام محلي: يستخرج الجداول و13 حقلاً ميكانيكياً من الصور وPDF، مع تحسين ورفع دقة،
+            وتدقيق بشري، وقاعدة معرفة تتعلم من تصحيحاتك.
+          </p>
+        </CardContent>
+      </Card>
+
+      {/* التبويبات */}
+      <SectionHeading
+        id="tabs-guide"
+        icon={<BookOpen className="h-5 w-5 text-primary" aria-hidden />}
+        title="🧭 التبويبات العشرة — ماذا يفعل كل تبويب"
+        count={tabFeatures.length}
+      />
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {tabFeatures.map((f) => (
+          <Card key={f.title} className="h-full">
+            <CardHeader className="pb-2">
               <CardTitle className="flex items-center gap-2 text-base">
-                {s.icon}
-                {s.title}
+                {f.icon}
+                {f.title}
               </CardTitle>
             </CardHeader>
-            <CardContent>
-              <CardDescription className="text-xs text-muted-foreground">
-                {s.desc}
+            <CardContent className="space-y-2">
+              <CardDescription className="text-xs text-muted-foreground leading-relaxed">
+                {f.desc}
               </CardDescription>
+              {f.items && (
+                <ul className="space-y-1 text-xs text-muted-foreground list-disc pe-4 marker:text-primary/50">
+                  {f.items.map((it, i) => (
+                    <li key={i} className="leading-relaxed">
+                      {it}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </CardContent>
           </Card>
         ))}
       </div>
 
+      {/* الميزات المشتركة */}
+      <SectionHeading
+        id="shared-features"
+        icon={<Sparkles className="h-5 w-5 text-primary" aria-hidden />}
+        title="🧰 الميزات المشتركة — تعمل عبر التبويبات"
+        count={sharedFeatures.length}
+      />
+      <div className="grid gap-4 md:grid-cols-2">
+        {sharedFeatures.map((f) => (
+          <Card
+            key={f.title}
+            className={
+              f.tone === "rose"
+                ? "h-full border-rose-300/70 bg-rose-50/30 dark:border-rose-900/50 dark:bg-rose-950/10"
+                : "h-full"
+            }
+          >
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-base">
+                {f.icon}
+                {f.title}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <CardDescription className="text-xs text-muted-foreground leading-relaxed">
+                {f.desc}
+              </CardDescription>
+              {f.items && (
+                <ul className="space-y-1 text-xs text-muted-foreground list-disc pe-4 marker:text-primary/50">
+                  {f.items.map((it, i) => (
+                    <li key={i} className="leading-relaxed">
+                      {it}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      {/* قاموس الرموز */}
+      <SectionHeading
+        id="symbols"
+        icon={<Gauge className="h-5 w-5 text-primary" aria-hidden />}
+        title="🏷️ قاموس الرموز والشارات"
+        count={symbols.length}
+      />
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <ClipboardCheck className="h-5 w-5 text-primary" aria-hidden />
-            خطوات سريعة للبدء
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="grid grid-cols-1 gap-3 text-sm">
-          <div className="flex items-start gap-2">
-            <span className="font-semibold text-primary shrink-0">1.</span>
-            <span>افتح النظام وتأكد أن مؤشر الخدمة الأخضر (متصلة).</span>
-          </div>
-          <div className="flex items-start gap-2">
-            <span className="font-semibold text-primary shrink-0">2.</span>
-            <span>اسحب صورة أو PDF إلى منطقة الرفع في الجدول أو الميكانيك.</span>
-          </div>
-          <div className="flex items-start gap-2">
-            <span className="font-semibold text-primary shrink-0">3.</span>
-            <span>اختر التبويب (📊 الجداول أو 🚗 الميكانيك) وابدأ الاستخراج.</span>
-          </div>
-          <div className="flex items-start gap-2">
-            <span className="font-semibold text-primary shrink-0">4.</span>
-            <span>راجع ✅ النتائج، ثم صدّق/صحّح الخلايا المعلعلة في 🔍 التدقيق.</span>
-          </div>
-          <div className="flex items-start gap-2">
-            <span className="font-semibold text-primary shrink-0">5.</span>
-            <span>صدّر الجدول كـ CSV/Excel باستخدام زر التنزيل.</span>
-          </div>
+        <CardContent className="p-4 grid gap-2 sm:grid-cols-2">
+          {symbols.map((s) => (
+            <div
+              key={s.badge}
+              className="flex items-start gap-2 rounded-lg border bg-muted/20 px-3 py-2"
+            >
+              <Badge variant="outline" className="font-mono text-[10px] shrink-0 mt-0.5" dir="ltr">
+                {s.badge}
+              </Badge>
+              <span className="text-xs text-muted-foreground leading-relaxed">{s.meaning}</span>
+            </div>
+          ))}
         </CardContent>
       </Card>
 
+      {/* خطوات البدء */}
+      <SectionHeading
+        id="quick-start"
+        icon={<ClipboardCheck className="h-5 w-5 text-primary" aria-hidden />}
+        title="⚡ خطوات سريعة للبدء"
+        count={quickSteps.length}
+      />
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Download className="h-5 w-5 text-primary" aria-hidden />
-            ملاحظات مهمة
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2 text-sm text-muted-foreground">
-          <li>النظام كامل محلياً — لا يرفع صورك بشكل تلقائي إلا إلى المزود الذي تحدده.</li>
-          <li>
-            🔒 معلومات حساسة؟ افتح محرر الصورة (✏️ على المصغّرة أو «طمس/تحرير» في تبويب المحتوى)
-            واسحب على المنطقة ثم «طمس التحديد» — يُطبَّق الطمس على ما يُرسل للنموذج فقط، والأصل يبقى سليماً.
-            الأسود هو الأكثر أماناً (الضبابية قد تُعكس جزئياً).
-          </li>
-          <li>الغموض يُعلّم ولا يُخمّن؛ صحّح الخلايا المعلّقة في التدقيق لتحسين الدقة.</li>
-          <li>فشل الاستخراج؟ اضغط إعادة في ⚠️ الأفلاس — يدعم الموافقة بين النماذج تلقائياً.</li>
+        <CardContent className="grid grid-cols-1 gap-3 text-sm pt-4">
+          {quickSteps.map((step, i) => (
+            <div key={i} className="flex items-start gap-2">
+              <span className="font-semibold text-primary shrink-0 tabular-nums">{i + 1}.</span>
+              <span className="leading-relaxed">{step}</span>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      {/* الملاحظات */}
+      <SectionHeading
+        id="notes"
+        icon={<ShieldCheck className="h-5 w-5 text-primary" aria-hidden />}
+        title="🔒 الخصوصية وملاحظات مهمة"
+        count={notes.length}
+      />
+      <Card>
+        <CardContent className="flex flex-col gap-2 text-sm text-muted-foreground pt-4">
+          {notes.map((n, i) => (
+            <div key={i} className="flex items-start gap-2">
+              <span className="text-primary shrink-0">•</span>
+              <span className="leading-relaxed">{n}</span>
+            </div>
+          ))}
         </CardContent>
       </Card>
     </div>
