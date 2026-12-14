@@ -193,6 +193,9 @@ interface ExtractorStore {
   modelsFetching: boolean;
   setModels: (m: ModelInfo[], source: "live" | "fallback") => void;
   setModelsFetching: (b: boolean) => void;
+  /** map من baseUrl إلى بيانات التوكنز لكل نموذج — يُملأ عند جلب المزود */
+  modelQuotaMap: Record<string, { total_tokens: number; limit_tokens: number | null; remaining_tokens: number | null; calls: number }>;
+  setModelQuotaMap: (m: Record<string, { total_tokens: number; limit_tokens: number | null; remaining_tokens: number | null; calls: number }>) => void;
 
   // الصور
   images: ImageItem[];
@@ -303,8 +306,10 @@ export const useExtractorStore = create<ExtractorStore>()(
       models: [],
       modelsSource: null,
       modelsFetching: false,
+      modelQuotaMap: {},
       setModels: (models, source) => set({ models, modelsSource: source }),
       setModelsFetching: (b) => set({ modelsFetching: b }),
+      setModelQuotaMap: (m) => set({ modelQuotaMap: m }),
 
       images: [],
       addImages: (items) =>

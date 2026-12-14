@@ -12,8 +12,19 @@ if ($busy -gt 0) {
   exit 0
 }
 
-$p = Start-Process -FilePath 'python' `
-  -ArgumentList '-m','uvicorn','main:app','--host','0.0.0.0','--port','8000' `
+# ملاحظة: أمر "python" على Windows قد يكون اختصاراً وهمياً من المتجر (لا يشغّل شيئاً).
+# نفضّل مشغّل "py" الرسمي مع التحقق من وجوده، وإلا نستخدم python الحقيقي.
+$pythonExe = 'py'
+$pythonPre = @('-3')
+$pyCmd = Get-Command py -ErrorAction SilentlyContinue
+if (-not $pyCmd) {
+  $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+  if ($pyCmd -and $pyCmd.Source -notmatch '\\WindowsApps\\') { $pythonExe = $pyCmd.Source; $pythonPre = @() }
+  else { Write-Output 'ERROR: no real Python interpreter found (py/python)'; exit 1 }
+}
+
+$p = Start-Process -FilePath $pythonExe `
+  -ArgumentList ($pythonPre + @('-m','uvicorn','main:app','--host','0.0.0.0','--port','8000')) `
   -WorkingDirectory $app `
   -RedirectStandardOutput (Join-Path $logDir 'py.out.log') `
   -RedirectStandardError  (Join-Path $logDir 'py.err.log') `
