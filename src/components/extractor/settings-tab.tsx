@@ -91,6 +91,7 @@ const PROVIDERS: { id: string; name_ar: string; baseUrl: string; needsKey: boole
   { id: "openai", name_ar: "OpenAI", baseUrl: "https://api.openai.com/v1", needsKey: true },
   { id: "gemini", name_ar: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", needsKey: true },
   { id: "qwen", name_ar: "Qwen DashScope", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", needsKey: true },
+  { id: "freellmapi", name_ar: "FreeLLMAPI", baseUrl: "https://api.freellmapi.com/v1", needsKey: true },
   { id: "custom", name_ar: "مخصص", baseUrl: "", needsKey: true },
 ];
 
@@ -172,6 +173,7 @@ const [auditLoading, setAuditLoading] = useState(false);
   // 16: فحص الرمز/الحصة
   const [quotaChecking, setQuotaChecking] = useState(false);
   const [quota, setQuota] = useState<ProviderQuota | null>(null);
+  const modelQuotaMap = useExtractorStore((s) => s.modelQuotaMap);
   // حصة التوكنز لكل نموذج (البوابات لا تعلنها): تحرير سطري داخل بطاقة التوكنز
   const [limitEdit, setLimitEdit] = useState<string | null>(null);
   const [limitDraft, setLimitDraft] = useState("");
@@ -362,6 +364,23 @@ const [auditLoading, setAuditLoading] = useState(false);
       // تُتجاهل النتيجة القديمة (جلب بطيء لا يكتب فوق قائمة مزود أحدث)
       if (useExtractorStore.getState().settings.baseUrl.trim() !== requestedBaseUrl) return;
       setModels(res.models ?? [], res.source);
+      // جلب بيانات التوكنز لكل نموذج (عدّاد محلي من usage.py) لعرض شريط الاستهلاك
+      if (res.source === "live" && requestedBaseUrl.trim()) {
+        const cur = useExtractorStore.getState().settings;
+        const curKey = getProviderKey(cur, cur.provider);
+        const q = await providerQuota(requestedBaseUrl.trim(), curKey || undefined, 10).catch(() => null);
+        if (!q || useExtractorStore.getState().settings.baseUrl.trim() !== requestedBaseUrl.trim()) return;
+        const map: Record<string, { total_tokens: number; limit_tokens: number | null; remaining_tokens: number | null; calls: number }> = {};
+        for (const m of q.tokens?.models ?? []) {
+          map[m.model] = {
+            total_tokens: m.total_tokens ?? 0,
+            limit_tokens: m.limit_tokens ?? null,
+            remaining_tokens: m.remaining_tokens ?? null,
+            calls: m.calls ?? 0,
+          };
+        }
+        useExtractorStore.getState().setModelQuotaMap(map);
+      }
       if (res.source === "fallback") {
         // رسالة الخلفية مُصنَّفة عربياً (لا مفتاح / مفتاح مرفوض / حظر جغرافي / شبكة)
         // — تُعرض كما هي لأنها تجيب «لماذا هذا الخطأ؟» وتشرح ماذا يُنبغي فعله
@@ -523,6 +542,20 @@ const [auditLoading, setAuditLoading] = useState(false);
     try {
       const q = await providerQuota(url, keyToCheck);
       setQuota(q);
+      // subdu per-model quota data in the store so progress bars appear next
+      // to each model in the radio group after clicking "فحص الرصيد"
+      if (q.tokens?.models) {
+        const map: Record<string, { total_tokens: number; limit_tokens: number | null; remaining_tokens: number | null; calls: number }> = {};
+        for (const m of q.tokens.models) {
+          map[m.model] = {
+            total_tokens: m.total_tokens ?? 0,
+            limit_tokens: m.limit_tokens ?? null,
+            remaining_tokens: m.remaining_tokens ?? null,
+            calls: m.calls ?? 0,
+          };
+        }
+        useExtractorStore.getState().setModelQuotaMap(map);
+      }
       const cur = q.currency || "USD";
       const usedTxt = q.used !== null && q.used !== undefined
         ? ` — المستهلك: ${money(q.used, cur)}`
@@ -921,8 +954,8 @@ const [auditLoading, setAuditLoading] = useState(false);
                 </div>
                 {quota?.tokens && (() => {
                   const tk = quota.tokens;
-                  const totalLimit = tk.limit_tokens ?? null;
-                  const totalRemaining = tk.remaining_tokens ?? null;
+                  const totalLimit = tk.limit_tokens ?? (modelQuotaMap[settings.model]?.limit_tokens ?? null);
+                  const totalRemaining = tk.remaining_tokens ?? (modelQuotaMap[settings.model]?.remaining_tokens ?? null);
                   return (
                     <div className="mt-2 rounded-md border bg-muted/20 p-2 text-[11px] space-y-2">
                       <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
@@ -1245,6 +1278,32 @@ const [auditLoading, setAuditLoading] = useState(false);
                             📄 نصي
                           </Badge>
                         )}
+                        {modelQuotaMap[m.name] && (() => {
+                              const mq = modelQuotaMap[m.name];
+                              if (!mq) return null;
+                              const pct = mq.limit_tokens !== null && mq.limit_tokens > 0
+                                ? Math.min(100 * mq.total_tokens / mq.limit_tokens, 100)
+                                : 0;
+                              const used = count(mq.total_tokens);
+                              const limit = count(mq.limit_tokens ?? 0);
+                              return (
+                                <div className="flex-0 shrink-0 w-24 flex flex-col gap-0.5">
+                                  <div className="text-[9px] text-muted-foreground leading-none">
+                                    📊
+                                  </div>
+                                  <div className="w-full h-1.5 rounded bg-muted/30 overflow-hidden mt-1">
+                                    <div
+                                      className="h-full rounded bg-primary/40"
+                                      style={{ width: `${pct}%` }}
+                                      title={`${used} ${mq.limit_tokens !== null ? `من ${limit}` : ""}`}
+                                    />
+                                  </div>
+                                  <div className="text-[9px] text-muted-foreground leading-none">
+                                    {mq.limit_tokens !== null ? `${used}/${limit}` : used}
+                                  </div>
+                                </div>
+                              );
+                            })()}
                       </div>
                     </Label>
                   ))}

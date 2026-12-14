@@ -119,7 +119,7 @@ TABLES_MERGE_PROMPT = (
 
 # mechanic — برومبت 7.4 حرفياً (JSON ثابت المفاتيح)
 MECHANIC_PROMPT = (
-    "أنت خبير وثائق المركبات السورية. استخرج من الصورة/الصورتين الحقول كما هي "
+    "أنت خبير وثائق المركبات . استخرج من الصورة/الصورتين الحقول كما هي "
     "مكتوبة تماماً وأعد JSON فقط بالمفاتيح:\n"
     "vehicle_symbol, chassis_no, engine_no, engine_capacity, manufacture_date,\n"
     "category, plate_no, maker, model, fuel, governorate, passengers, type\n"
