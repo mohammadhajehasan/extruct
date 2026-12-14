@@ -6,7 +6,7 @@ core/merger.py — الدمج: تطبيع عربي→لاتيني للمقارن
 """
 import re
 import unicodedata
-from typing import List, Tuple
+from typing import Any, List, Tuple
 
 # خريطة تطبيع عربي→لاتيني (للمقارنة فقط)
 AR2LAT = {
@@ -18,6 +18,15 @@ AR2LAT = {
     "ه": "h", "و": "w", "ي": "y", "ة": "h", "ى": "a", "ٱ": "a",
 }
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+# أرقام شرقية/فارسية (۰-۹) — تظهر أحياناً من نماذج بعينها؛ تُحوَّل مع العربية.
+ARABIC_DIGITS_EXT = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+                                  "0123456789" * 2)
+
+
+def digits_to_latin(text: Any) -> str:
+    """تحويل الأرقام العربية/الشرقية إلى لاتينية في قيمة مستخرجة (0-9).
+    يُستدعى فقط عند تفعيل المستخدم «تحويل الأرقام» — لا يُطبَّق صامتاً."""
+    return str(text if text is not None else "").translate(ARABIC_DIGITS_EXT)
 DIACRITICS = re.compile(r"[\u064B-\u065F\u0670\u0640]")  # تشكيل + تطويل
 # بادئة التدقيق: تُهمَل عند المقارنة فقط (القيم المُعادة تبقى كما هي).
 UNCERTAIN_PREFIX = re.compile(r"^\s*UNCERTAIN\b\s*:?\s*", re.IGNORECASE)

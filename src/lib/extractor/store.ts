@@ -31,6 +31,8 @@ export interface ExtractorSettings {
   concurrency: number;
   consensusEnabled: boolean;
   failoverEnabled: boolean;
+  /** تحويل الأرقام العربية/الشرقية (٠-٩/۰-۹) إلى لاتينية بعد الاستخراج — اختياري */
+  convertDigits: boolean;
   // 15.10.8 مزودات مخصصة متعددة — كل واحدة لها baseUrl/اسم مستقل
   customProviders: Array<{ id: string; name_ar: string; baseUrl: string; needsKey: boolean }>;
 }
@@ -47,6 +49,7 @@ export const DEFAULT_SETTINGS: ExtractorSettings = {
   concurrency: 3,
   consensusEnabled: true,
   failoverEnabled: false,
+  convertDigits: false,
   customProviders: [],
 };
 

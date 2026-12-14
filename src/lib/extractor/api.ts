@@ -237,6 +237,8 @@ export async function extract(args: {
    consensus?: boolean;
    /** content: true → برومبت متأني للخط اليدوي (قراءة حرفاً حرفاً + UNCERTAIN للمرجَّح) */
    handwriting?: boolean;
+   /** تحويل الأرقام العربية/الشرقية إلى لاتينية بعد الاستخراج (اختياري) */
+   convertDigits?: boolean;
 }): Promise<{ text: string; parsed?: unknown; attempts: number; model: string; elapsed_ms: number }> {
    // Merge concurrency and consensus into extra for backward compatibility
    const mergedExtra = {
@@ -256,6 +258,7 @@ export async function extract(args: {
        api_key: args.apiKey || undefined,
        extra: mergedExtra,
        merge: args.merge || undefined,
+       convert_digits: args.convertDigits || undefined,
      })
    );
  }
@@ -398,6 +401,8 @@ export async function extractWithFailover(args: {
    consensus?: boolean;
    /** content: true → برومبت متأني للخط اليدوي (يُمرَّر لكل حلقة في السلسلة) */
    handwriting?: boolean;
+   /** تحويل الأرقام العربية/الشرقية إلى لاتينية بعد الاستخراج (اختياري) */
+   convertDigits?: boolean;
 }): Promise<{
    text: string;
    parsed?: unknown;
@@ -420,6 +425,7 @@ export async function extractWithFailover(args: {
      timeout: args.timeout ?? 120,
      merge: args.merge || undefined,
      handwriting: args.handwriting || undefined,
+     convert_digits: args.convertDigits || undefined,
    };
    if (args.concurrency !== undefined) (body as Record<string, unknown>).concurrency = args.concurrency;
    if (args.consensus !== undefined) (body as Record<string, unknown>).consensus = args.consensus;
