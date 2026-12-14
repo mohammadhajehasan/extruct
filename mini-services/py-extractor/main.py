@@ -608,7 +608,9 @@ def _do_extract(req: ExtractReq) -> dict:
                 raise extractor.NoTableFound(extractor.NoTableFound.error_ar)
         rows = extractor.parse_csv_tolerant(text)
         # تحويل الأرقام العربية/الشرقية إلى لاتينية — عند تفعيل المستخدم فقط.
+        # نص CSV أيضاً: الواجهة تعيد تحليل res.text محلياً للعرض/التصدير.
         if req.convert_digits:
+            text = merger.digits_to_latin(text)
             rows = [[merger.digits_to_latin(c) for c in r] for r in rows]
         # 15.10.3 — فحص أدنى للمخرجات: نص بلا أي صف CSV (اعتذار/شرح) ليس نجاحاً.
         if not rows:
