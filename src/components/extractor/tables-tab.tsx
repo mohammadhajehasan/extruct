@@ -68,6 +68,7 @@ export function TablesTab() {
   const removeTableResult = useExtractorStore((s) => s.removeTableResult);
   const reverseTableColumns = useExtractorStore((s) => s.reverseTableColumns);
   const setTableValue = useExtractorStore((s) => s.setTableValue);
+  const convertTableDigits = useExtractorStore((s) => s.convertTableDigits);
   const reviewQueue = useExtractorStore((s) => s.reviewQueue);
   const removeReviewItem = useExtractorStore((s) => s.removeReviewItem);
    const addReviewItems = useExtractorStore((s) => s.addReviewItems);
@@ -632,6 +633,17 @@ export function TablesTab() {
     }
   };
 
+  // زر «تحويل الأرقام» بجانب تصدير Excel: تحويل صريح ٠-٩/۰-۹ → 0-9
+  // في كل نتائج الجداول، ثم يُعاد بناء المعاينة تلقائياً.
+  const doConvertDigits = () => {
+    const n = convertTableDigits();
+    if (n === 0) {
+      toast.info("لا توجد أرقام عربية في الجداول الحالية");
+      return;
+    }
+    toast.success(`حُوّلت الأرقام العربية إلى إنجليزية في ${n} جدول`);
+  };
+
   const copyCsv = async (csv: string) => {
     try {
       await navigator.clipboard.writeText(csv);
@@ -1005,6 +1017,15 @@ export function TablesTab() {
                 <FileText className="h-4 w-4 me-1 text-destructive" />
               )}
               تصدير PDF
+            </Button>
+            <Button
+              variant="outline"
+              className="min-h-11"
+              onClick={doConvertDigits}
+              title="تحويل الأرقام العربية ٠-٩ والشرقية ۰-۹ إلى إنجليزية 0-9"
+            >
+              <ArrowLeftRight className="h-4 w-4 me-1" />
+              تحويل الأرقام
             </Button>
             <Button
               className="min-h-11 bg-primary hover:bg-primary/90 text-white"
