@@ -145,6 +145,8 @@ class FailoverReq(BaseModel):
     merge: bool = False
     # content: برومبت متأني للخط اليدوي (قراءة حرفاً حرفاً + UNCERTAIN للمرجَّح)
     handwriting: bool = False
+    # تحويل الأرقام العربية/الشرقية إلى لاتينية بعد الاستخراج (اختياري)
+    convert_digits: bool = False
 
 
 class EnhanceReq(BaseModel):
@@ -166,6 +168,9 @@ class ExtractReq(BaseModel):
     api_key: Optional[str] = None
     extra: Optional[dict] = None
     merge: bool = False  # tables: true → جميع الصور جدول واحد (TABLES_MERGE_PROMPT)
+    # تحويل الأرقام العربية/الشرقية (٠-٩/۰-۹) إلى لاتينية بعد الاستخراج —
+    # مفتاح صريح يفعّله المستخدم (لا يُطبَّق صامتاً حفاظاً على «انقل كما هو»).
+    convert_digits: bool = False
 
 
 class GroupReq(BaseModel):
@@ -602,6 +607,11 @@ def _do_extract(req: ExtractReq) -> dict:
             if not resolved:
                 raise extractor.NoTableFound(extractor.NoTableFound.error_ar)
         rows = extractor.parse_csv_tolerant(text)
+        # تحويل الأرقام العربية/الشرقية إلى لاتينية — عند تفعيل المستخدم فقط.
+        # نص CSV أيضاً: الواجهة تعيد تحليل res.text محلياً للعرض/التصدير.
+        if req.convert_digits:
+            text = merger.digits_to_latin(text)
+            rows = [[merger.digits_to_latin(c) for c in r] for r in rows]
         # 15.10.3 — فحص أدنى للمخرجات: نص بلا أي صف CSV (اعتذار/شرح) ليس نجاحاً.
         if not rows:
             raise ValueError("لم يُعد النموذج جدولاً بصيغة CSV — استخدم نموذج رؤية أو صورة أوضح")
@@ -627,6 +637,9 @@ def _do_extract(req: ExtractReq) -> dict:
         obj = extractor.parse_json_tolerant(text)
         fields = extractor.normalize_fields(
             obj if isinstance(obj, dict) else {})
+        # تحويل الأرقام العربية/الشرقية إلى لاتينية — عند تفعيل المستخدم فقط.
+        if req.convert_digits:
+            fields = {k: merger.digits_to_latin(v) for k, v in fields.items()}
         # 15.10.3 — فحص أدنى: نموذج أعاد شحناً فارغاً بحقول الـ13 فارغة ليست
         # نجاحاً تُعرض للمستخدم — رفض واضح أوضح من سجل فارغ «ناجح».
         if not any(str(v).strip() for v in fields.values() if v):
@@ -759,7 +772,8 @@ async def extract_failover(req: FailoverReq):
                                 "concurrency": 1,
                                 "consensus": False,
                                 "handwriting": req.handwriting},
-                         merge=req.merge)
+                         merge=req.merge,
+                         convert_digits=req.convert_digits)
         sub_reqs.append((sub, i))
 
     if not sub_reqs:

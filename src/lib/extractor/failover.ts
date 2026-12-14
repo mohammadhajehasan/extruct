@@ -45,6 +45,8 @@ export function smartExtract(args: {
    consensus?: boolean;
    /** content: true → برومبت متأني للخط اليدوي (قراءة حرفاً حرفاً + UNCERTAIN للمرجَّح) */
    handwriting?: boolean;
+   /** تحويل الأرقام العربية/الشرقية إلى لاتينية بعد الاستخراج (اختياري) */
+   convertDigits?: boolean;
  }): Promise<SmartExtractResult> {
    const { settings, providerStatuses } = useExtractorStore.getState();
    const { provider, model, baseUrl, failoverEnabled, consensusEnabled, concurrency } = settings;
@@ -52,6 +54,7 @@ export function smartExtract(args: {
    const apiKey = getProviderKey(settings, provider);
    const effectiveConcurrency = args.concurrency ?? concurrency ?? 3;
    const effectiveConsensus = args.consensus ?? consensusEnabled ?? false;
+   const effectiveConvertDigits = args.convertDigits ?? settings.convertDigits ?? false;
    // تسلسل التراجع: المزود النشط + Ollama إن متاح
    if (failoverEnabled) {
      const chain: FailoverChainItem[] = [
@@ -68,6 +71,7 @@ export function smartExtract(args: {
        timeout: args.timeout, merge: args.merge,
        concurrency: effectiveConcurrency, consensus: effectiveConsensus,
        handwriting: args.handwriting,
+       convertDigits: effectiveConvertDigits,
      });
    }
    return extract({
@@ -75,6 +79,7 @@ export function smartExtract(args: {
      baseUrl: baseUrl || undefined, apiKey: apiKey || undefined,
      merge: args.merge, concurrency: effectiveConcurrency, consensus: effectiveConsensus,
      handwriting: args.handwriting,
+     convertDigits: effectiveConvertDigits,
    });
  }
 

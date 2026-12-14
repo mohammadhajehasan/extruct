@@ -1750,6 +1750,24 @@ const [auditLoading, setAuditLoading] = useState(false);
               onCheckedChange={(v) => setSettings({ failoverEnabled: v })}
             />
           </div>
+          <Separator />
+          {/* تحويل الأرقام العربية/الشرقية إلى لاتينية بعد الاستخراج */}
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <Label htmlFor="convertDigits" className="text-sm">
+                تحويل الأرقام العربية إلى إنجليزية
+              </Label>
+              <p className="text-[11px] text-muted-foreground">
+                يحوّل ٠-٩ و۰-۹ إلى 0-9 في الجداول والحقول بعد الاستخراج —
+                مفيد لـ VIN والأرقام والتصدير، ولا يغيّر القيم النصية
+              </p>
+            </div>
+            <Switch
+              id="convertDigits"
+              checked={settings.convertDigits}
+              onCheckedChange={(v) => setSettings({ convertDigits: v })}
+            />
+          </div>
         </CardContent>
       </Card>
 

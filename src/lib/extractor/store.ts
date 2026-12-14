@@ -31,6 +31,8 @@ export interface ExtractorSettings {
   concurrency: number;
   consensusEnabled: boolean;
   failoverEnabled: boolean;
+  /** تحويل الأرقام العربية/الشرقية (٠-٩/۰-۹) إلى لاتينية بعد الاستخراج — اختياري */
+  convertDigits: boolean;
   // 15.10.8 مزودات مخصصة متعددة — كل واحدة لها baseUrl/اسم مستقل
   customProviders: Array<{ id: string; name_ar: string; baseUrl: string; needsKey: boolean }>;
 }
@@ -47,6 +49,7 @@ export const DEFAULT_SETTINGS: ExtractorSettings = {
   concurrency: 3,
   consensusEnabled: true,
   failoverEnabled: false,
+  convertDigits: false,
   customProviders: [],
 };
 
@@ -219,6 +222,8 @@ interface ExtractorStore {
   addTableResult: (r: TableResult) => void;
   removeTableResult: (id: string) => void;
   clearTableResults: () => void;
+  /** تحويل الأرقام العربية→إنجليزية في كل نتائج الجداول — يعيد عدد الجداول المُعدَّلة */
+  convertTableDigits: () => number;
   setTableValue: (resultId: string, rowIdx: number, colIdx: number, value: string) => void;
   reverseTableColumns: (resultId: string) => void;
 
@@ -272,7 +277,7 @@ export const makeId = uid;
 
 export const useExtractorStore = create<ExtractorStore>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       settings: { ...DEFAULT_SETTINGS },
       setSettings: (p) => set((s) => ({ settings: { ...s.settings, ...p } })),
       resetSettings: () => set({ settings: { ...DEFAULT_SETTINGS } }),
@@ -363,6 +368,18 @@ export const useExtractorStore = create<ExtractorStore>()(
       removeTableResult: (id) =>
         set((s) => ({ tableResults: s.tableResults.filter((t) => t.id !== id) })),
       clearTableResults: () => set({ tableResults: [] }),
+      convertTableDigits: () => {
+        const { tableResults } = get();
+        let changed = 0;
+        const next = tableResults.map((t) => {
+          const csv = digitsToLatin(t.csv);
+          if (csv === t.csv) return t;
+          changed++;
+          return { ...t, csv };
+        });
+        if (changed) set({ tableResults: next });
+        return changed;
+      },
       setTableValue: (resultId, rowIdx, colIdx, value) =>
         set((s) => ({
           tableResults: s.tableResults.map((t) => {
@@ -634,6 +651,13 @@ retryExtraction: async (imageId, mode) => {
 );
 
 // ---------- مساعدات CSV (parser يحترم الاقتباسات) ----------
+
+/** تحويل الأرقام العربية ٠-٩ والشرقية ۰-۹ إلى لاتينية 0-9 (عملية صريحة فقط). */
+export function digitsToLatin(text: string): string {
+  return String(text ?? "")
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
+}
 
 export function parseCsvSimple(text: string): string[][] {
   const rows: string[][] = [];
