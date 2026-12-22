@@ -21,6 +21,7 @@ import csv
 import io
 import os
 import re
+import sys
 import time
 from typing import List, Tuple
 
@@ -45,8 +46,23 @@ _FORMULA_LEAD = ("=", "@", "\t", "\r", "\n")
 _NUMERIC_ONLY = re.compile(r"^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$")
 
 # مجلد الخطوط المضمّنة (Amiri — رخصة OFL، ملف OFL-Amiri.txt بجانبها)
-_FONTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                          "assets", "fonts")
+# يبحث بالترتيب: EXTRACTOR_ASSETS_DIR ثم حزمة PyInstaller (_MEIPASS) ثم مسار المصدر.
+def _resolve_fonts_dir() -> str:
+    candidates = []
+    _env_assets = os.environ.get("EXTRACTOR_ASSETS_DIR")
+    if _env_assets:
+        candidates.append(os.path.join(_env_assets, "fonts"))
+    _meipass = getattr(sys, "_MEIPASS", None)
+    if _meipass:
+        candidates.append(os.path.join(_meipass, "assets", "fonts"))
+    candidates.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                   "assets", "fonts"))
+    for _c in candidates:
+        if os.path.isfile(os.path.join(_c, "Amiri-Regular.ttf")):
+            return _c
+    return candidates[-1]
+
+_FONTS_DIR = _resolve_fonts_dir()
 _AMIRI_REGULAR = os.path.join(_FONTS_DIR, "Amiri-Regular.ttf")
 _AMIRI_BOLD = os.path.join(_FONTS_DIR, "Amiri-Bold.ttf")
 

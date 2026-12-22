@@ -1028,4 +1028,6 @@ async def root():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    _host = os.environ.get("EXTRACTOR_HOST", "0.0.0.0")
+    _port = int(os.environ.get("EXTRACTOR_PORT") or os.environ.get("PORT") or "8000")
+    uvicorn.run(app, host=_host, port=_port)

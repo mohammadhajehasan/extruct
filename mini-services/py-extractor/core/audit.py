@@ -12,7 +12,8 @@ import time
 from typing import Any, Optional
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(BASE_DIR, "data")
+# نسخة سطح المكتب تمرّر مجلد بيانات دائم عبر EXTRACTOR_DATA_DIR (خارج مجلد التثبيت للقراءة فقط)
+DATA_DIR = os.environ.get("EXTRACTOR_DATA_DIR") or os.path.join(BASE_DIR, "data")
 AUDIT_PATH = os.path.join(DATA_DIR, "audit.jsonl")
 
 _lock = threading.Lock()

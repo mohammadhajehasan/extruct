@@ -9,11 +9,17 @@ import type { FailoverLogEntry, ProviderStatus } from "./types";
 
 /**
  * عنوان backend المستخدم من العميل (عنوان مطلق):
+ * - في تطبيق سطح المكتب (Tauri) يحقنه Rust قبل تحميل الصفحة:
+ *   window.__EXTRACTOR_BACKEND_URL__ (منفذ حر يختاره التطبيق)
  * - NEXT_PUBLIC_PY_BASE أو PY_EXTRACTOR_URL (مثلاً https://extruct.onrender.com/api)
  * - افتراضياً: http://127.0.0.1:8000/api (محلي)
  */
+const injected =
+  typeof window !== "undefined"
+    ? (window as unknown as { __EXTRACTOR_BACKEND_URL__?: string }).__EXTRACTOR_BACKEND_URL__
+    : undefined;
 const raw =
-  (process.env.NEXT_PUBLIC_PY_BASE || process.env.PY_EXTRACTOR_URL || "http://127.0.0.1:8000/api").trim();
+  (injected || process.env.NEXT_PUBLIC_PY_BASE || process.env.PY_EXTRACTOR_URL || "http://127.0.0.1:8000/api").trim();
 export const PY = raw.replace(/\/$/, "");
 
 type Json = Record<string, unknown>;

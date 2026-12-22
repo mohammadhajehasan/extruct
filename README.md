@@ -78,6 +78,41 @@ npm run dev
 - الباك يعمل؟ افتح `https://extruct.onrender.com/api/health` (يجب أن يعيد `"ok":true` والـ17 وحدة)
 - ما العنوان المضمَّن فعلًا في الواجهة؟ ابحث في حزم `/_next/static/chunks/*.js` عن `onrender.com`
 
+## تطبيق سطح المكتب (Tauri / Rust) — نسخة Windows EXE
+
+نسخة سطح المكتب تُغلّف نفس الواجهة (Next.js كتصدير ساكن `out/`) داخل **Tauri 2 (Rust + WebView2)**
+بدلاً من Electron، مع خدمة الاستخراج Python مضمّنة كعملية خلفية (PyInstaller onedir) بجانب التطبيق:
+
+- `src-tauri/` — تطبيق Rust: يختار منفذ `127.0.0.1` حر، يُشغّل `py-extractor.exe`، يمرّر
+  `EXTRACTOR_DATA_DIR=%APPDATA%\com.mustakhrij.desktop\data`، ويحقن عنوان الخدمة في
+  `window.__EXTRACTOR_BACKEND_URL__` قبل تحميل الصفحة. يُغلق الخلفية عند الخروج (أو تلقائياً إذا انهار التطبيق).
+- `src/lib/extractor/api.ts` — يقرأ العنوان المحقون أولاً ثم `NEXT_PUBLIC_PY_BASE`.
+- `mini-services/py-extractor/desktop_server.py` — نقطة إقلاع الخلفية لسطح المكتب (CORS لأصل Tauri + مراقب الأب).
+- `mini-services/py-extractor/core/*` — تدعم `EXTRACTOR_DATA_DIR` لمجلد بيانات دائم قابل للكتابة.
+- `scripts/build-desktop.js` — يبني Next كتصدير ساكن (`out/`).
+
+### المتطلبات (مرة واحدة)
+- Rust (stable-msvc) + Visual Studio Build Tools (C++)
+- Python مع حزم `requirements.txt` و `pyinstaller`
+- `npm install` (يتضمن `@tauri-apps/cli`)
+
+### إعادة البناء
+```powershell
+# أمر واحد: يبني خدمة Python (PyInstaller onedir) → ينسخها لموارد Tauri → يبني الواجهة و EXE والمثبّت
+powershell -ExecutionPolicy Bypass -File scripts\build-desktop.ps1
+```
+تفاصيل ما يفعله السكربت:
+1. `python -m PyInstaller ... --onedir --name py-extractor ... desktop_server.py` داخل `mini-services/py-extractor`
+   (مع استثناءات للحزم الاختيارية الضخمة: pandas/pyarrow/scipy/torch/tensorflow/onnxruntime/matplotlib...).
+2. نسخ `dist/py-extractor` إلى `src-tauri/binaries/py-extractor`.
+3. `npx tauri build` (يشغّل `npm run build:desktop` تلقائياً ثم يترجم Rust ويصنع المثبّت).
+
+الناتج: `src-tauri/target/release/bundle/nsis/Al-Mustakhrij_7.1.0_x64-setup.exe`
+(ويمكن تشغيل `src-tauri/target/release/Al-Mustakhrij.exe` من مكانه مع مجلد `py-extractor/` المجاور).
+
+> تنبيه: Tesseract (OCR) و zbar (الباركود) قدرات اختيارية تعتمد على وجود مكوّنات النظام؛ عند غيابها يعمل النظام
+> ويظهر `ocr:false`/`barcode:false` في نقطة الصحة.
+
 ## البنية / Structure
 
 ```

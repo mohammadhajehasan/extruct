@@ -21,7 +21,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-_DATA_DIR = os.path.join(
+_DATA_DIR = os.environ.get("EXTRACTOR_DATA_DIR") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 PATH = os.environ.get("TOKEN_USAGE_PATH") or os.path.join(_DATA_DIR, "token_usage.jsonl")
 # حصص التوكنز التي يحدّدها المستخدم لكل نموذج (البوابات لا تعلنها): ملف صغير مستقل

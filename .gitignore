@@ -101,6 +101,11 @@ __pycache__/
 # Caddy
 Caddyfile
 
+# desktop packaging (PyInstaller)
+/mini-services/py-extractor/build/
+/mini-services/py-extractor/dist/
+/mini-services/py-extractor/*.spec
+
 # temp / probe scripts at repo root (analysis snapshots, not source)
 _a.py
 _c.py
