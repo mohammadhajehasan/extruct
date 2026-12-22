@@ -1,6 +1,6 @@
 # Restart the Next.js dev server using the documented command: npm run dev
 $root = 'C:\Users\Ahmad\Desktop\final-extruct'
-$app = Join-Path $root 'extruct'
+$app = $root
 $logDir = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 

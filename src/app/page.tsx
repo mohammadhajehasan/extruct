@@ -33,6 +33,8 @@ import { InfoTab } from "@/components/extractor/info-tab";
 import { ContactTab } from "@/components/extractor/contact-tab";
 import { useExtractorStore } from "@/lib/extractor/store";
 import { getHealth } from "@/lib/extractor/api";
+import { UpdateButton } from "@/components/extractor/update-button";
+import { APP_VERSION } from "@/lib/extractor/version";
 
 const subscribeNoop = () => () => {};
 /** useMounted: false في الخادم وأول رسم، true بعد التركيب على العميل — يمنع hydration mismatch */
@@ -117,7 +119,7 @@ export default function Home() {
             <h1 className="text-xl sm:text-2xl font-semibold leading-tight flex items-center gap-2 flex-wrap">
               المستخرج الأسطوري
               <Badge className="bg-secondary text-secondary-foreground border-transparent font-semibold">
-                v7.1 حاكمة
+                v{health.version || APP_VERSION} حاكمة
               </Badge>
             </h1>
             <p className="text-xs text-muted-foreground hidden sm:block">
@@ -151,6 +153,7 @@ export default function Home() {
               </>
             )}
           </div>
+          <UpdateButton />
           <ThemeToggle />
         </div>
       </header>

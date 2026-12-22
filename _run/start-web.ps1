@@ -2,7 +2,7 @@
 # تشغيل واجهة Next.js (dev) على المنفذ 3000
 $ErrorActionPreference = 'Continue'
 $root = 'C:\Users\Ahmad\Desktop\final-extruct'
-$app = Join-Path $root 'extruct'
+$app = $root
 $logDir = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 

@@ -8,10 +8,7 @@ const nextConfig: NextConfig = {
   /* config options here */
   output: isDesktopExport ? "export" : undefined,
   images: isDesktopExport ? { unoptimized: true } : undefined,
-  typescript: {
-    ignoreBuildErrors: true,
-  },
-  reactStrictMode: false,
+  reactStrictMode: true,
 };
 
 export default nextConfig;

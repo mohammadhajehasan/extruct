@@ -1,4 +1,4 @@
-# extruct — المستخرج الأسطوري / Legendary Extractor v7.1
+# extruct — المستخرج الأسطوري / Legendary Extractor v7.2
 
 نظام استخراج ذكي للبيانات من الصور وملفات PDF باستخدام نماذج الذكاء الاصطناعي (رؤية + لغة)، مع مراجعة بشرية، وتصدير CSV/Excel، وتدقيق تلقائي.
 
@@ -9,6 +9,8 @@ An AI-powered data extraction system for images and PDFs (Vision + LLM), with hu
 - 🖼️ رفع الصور و PDF مع تحسين تلقائي للصورة (تطبيع، تدوير، قص)
 - 🤖 استخراج جداول وعناصر عبر مزودات متعددة (Z.ai، OpenRouter، OpenAI، Gemini، DashScope، Groq، مخصص)
 - 🔁 Failover تلقائي بين المزودات + إجماع (Consensus) + تحقق (Verifier)
+- ⛔ زر «إلغاء الاستخراج» بجانب «استخراج الكل» لإيقاف الدفعة الجارية فوراً
+- 🔄 زر «تحديث النظام»: يفحص أحدث إصدار على GitHub Releases ويحدّث نسخة سطح المكتب تلقائياً
 - ✏️ محرر مراجعة بشري مع شبكة CSV قابلة للتعديل
 - 📊 قياس أداء (Benchmark) وقاعدة معرفة (KB) وتدقيق (Audit)
 - 🌙 واجهة Material Design بالعربية RTL مع وضع ليلي
@@ -57,6 +59,25 @@ npm run dev
 3. اختر النموذج من القائمة (سحب مباشر أو قائمة احتياطية)
 
 > ⚠️ لا تُخزَّن المفاتيح على الخادم — تُحفظ في متصفحك فقط (localStorage).
+
+## التحديث / Update
+
+زر **تحديث النظام** في الترويسة:
+1. يستعلم `GET /api/update/check` عن أحدث إصدار منشور على GitHub Releases ويقارنه بالإصدار الحالي (`core/version.py`).
+2. إن وُجد أحدث يعرض نافذة بالحالي والأحدث وملاحظات الإصدار.
+3. على **نسخة سطح المكتب**: `POST /api/update/apply` ينزّل مثبّت Windows من الإصدار الأحدث، ثم أمر Rust `install_update` يشغّله صامتاً ويغلق التطبيق.
+4. على **الويب**: لا يمكن للخادم تحديث نفسه — يفتح زر التنزيل صفحة الإصدارات.
+
+متغيرات اختيارية: `EXTRACTOR_UPDATE_API_URL` (مصدر بديل/للاختبار) · `EXTRACTOR_UPDATE_DRY_RUN=1` (تنزيل بلا تثبيت) · `EXTRACTOR_UPDATE_DOWNLOAD_DIR`.
+
+## الأمان / Security (اختياري)
+
+- `EXTRACTOR_API_TOKEN`: إن ضُبط، تشترط كل مسارات `/api/*` (عدا `/api/health`) ترويسة `X-API-Token`؛ الواجهة ترسلها من `NEXT_PUBLIC_EXTRACTOR_API_TOKEN` وقت البناء.
+- حد معدل افتراضي 120 طلباً/دقيقة لكل عنوان: `EXTRACTOR_RATE_LIMIT_PER_MIN`.
+- سقف جسم الطلب: `EXTRACTOR_MAX_BODY_MB` (افتراضي 64).
+- حماية SSRF لـ`base_url`: تمنع الشبكات الخاصة وعناوين metadata (مع السماح بـ localhost لمزودات Ollama)؛ `EXTRACTOR_ALLOW_PRIVATE_URLS=1` للسماح بها.
+- `EXTRACTOR_MAX_CONCURRENT_EXTRACT` (افتراضي 4): سقف عمليات الاستخراج المتزامنة.
+- مجلد `mini-services/py-extractor/data/` غير متتبع في git (يحتوي بيانات تشغيل قد تكون شخصية).
 
 ## النشر على Render / Deploy
 
@@ -107,7 +128,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-desktop.ps1
 2. نسخ `dist/py-extractor` إلى `src-tauri/binaries/py-extractor`.
 3. `npx tauri build` (يشغّل `npm run build:desktop` تلقائياً ثم يترجم Rust ويصنع المثبّت).
 
-الناتج: `src-tauri/target/release/bundle/nsis/Al-Mustakhrij_7.1.0_x64-setup.exe`
+الناتج: `src-tauri/target/release/bundle/nsis/Al-Mustakhrij_7.2.0_x64-setup.exe`
 (ويمكن تشغيل `src-tauri/target/release/Al-Mustakhrij.exe` من مكانه مع مجلد `py-extractor/` المجاور).
 
 > تنبيه: Tesseract (OCR) و zbar (الباركود) قدرات اختيارية تعتمد على وجود مكوّنات النظام؛ عند غيابها يعمل النظام

@@ -70,10 +70,6 @@ export function BenchmarkTab() {
   const toggleModel = (name: string) => {
     setSelectedModels((prev) => {
       if (prev.includes(name)) return prev.filter((m) => m !== name);
-      if (prev.length >= 3) {
-        toast.warning("الحد الأقصى 3 نماذج للسباق (توفيراً للكلفة)");
-        return prev;
-      }
       return [...prev, name];
     });
   };
@@ -152,7 +148,7 @@ export function BenchmarkTab() {
       return;
     }
     if (selectedModels.length < 1) {
-      toast.warning("أضف نموذجاً واحداً على الأقل للسباق (يُفضّل 2–3 للمقارنة)");
+      toast.warning("أضف نموذجاً واحداً على الأقل للسباق");
       return;
     }
     resetBenchmark();
@@ -277,7 +273,7 @@ export function BenchmarkTab() {
       <Card>
         <CardContent className="p-4 space-y-3">
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <h3 className="font-bold text-sm">2. اختر 2–3 نماذج</h3>
+            <h3 className="font-bold text-sm">2. اختر النماذج (نموذج أو أكثر)</h3>
             {modelsSource && (
               <Badge variant="secondary" className="text-xs">
                 {models.length} نموذج ({modelsSource === "live" ? "مباشر" : "احتياطي"})
@@ -302,7 +298,7 @@ export function BenchmarkTab() {
                   onClick={() => {
                     const n = manualModel.trim();
                     if (!n) return;
-                    if (!selectedModels.includes(n) && selectedModels.length < 3) {
+                    if (!selectedModels.includes(n)) {
                       setSelectedModels([...selectedModels, n]);
                       setManualModel("");
                     }

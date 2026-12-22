@@ -4,7 +4,7 @@ import "./globals.css";
 import { Toaster } from "@/components/ui/sonner";
 
 export const metadata: Metadata = {
-  title: "المستخرج الأسطوري v7.1",
+  title: "المستخرج الأسطوري v7.2",
   description:
     "نظام استخراج الجداول ومعلومات المركبات (الـ13 حقلاً) من الصور وملفات PDF — نقل حرفي، الغموض يُعلَّم ولا يُخمَّن، والتحسين الجيد ما يرفع الدقة لا ما يبدو أجمل.",
   icons: {

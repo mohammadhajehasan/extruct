@@ -402,7 +402,7 @@ export function InfoTab() {
         <div>
           <h1 className="text-2xl font-bold">📘 دليل المستخدم والمعلومات</h1>
           <p className="text-sm text-muted-foreground">
-            كل تبويب وكل ميزة في المستخرج الأسطوري v7.1 — شرحها وكيفية استخدامها
+            كل تبويب وكل ميزة في المستخرج الأسطوري v7.2 — شرحها وكيفية استخدامها
           </p>
         </div>
       </div>

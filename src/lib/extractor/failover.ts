@@ -47,6 +47,8 @@ export function smartExtract(args: {
    handwriting?: boolean;
    /** تحويل الأرقام العربية/الشرقية إلى لاتينية بعد الاستخراج (اختياري) */
    convertDigits?: boolean;
+   /** إشارة إجهاض الطلب من الواجهة (زر إلغاء الاستخراج) */
+   signal?: AbortSignal;
  }): Promise<SmartExtractResult> {
    const { settings, providerStatuses } = useExtractorStore.getState();
    const { provider, model, baseUrl, failoverEnabled, consensusEnabled, concurrency } = settings;
@@ -69,17 +71,18 @@ export function smartExtract(args: {
      return extractWithFailover({
        mode: args.mode, imagesB64: args.imagesB64, chain,
        timeout: args.timeout, merge: args.merge,
-       concurrency: effectiveConcurrency, consensus: effectiveConsensus,
+              concurrency: effectiveConcurrency, consensus: effectiveConsensus,
        handwriting: args.handwriting,
        convertDigits: effectiveConvertDigits,
+       signal: args.signal,
      });
    }
    return extract({
      mode: args.mode, imagesB64: args.imagesB64, provider, model,
      baseUrl: baseUrl || undefined, apiKey: apiKey || undefined,
      merge: args.merge, concurrency: effectiveConcurrency, consensus: effectiveConsensus,
-     handwriting: args.handwriting,
-     convertDigits: effectiveConvertDigits,
+     handwriting: args.handwriting, convertDigits: effectiveConvertDigits,
+     signal: args.signal,
    });
  }
 

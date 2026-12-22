@@ -121,3 +121,6 @@ env2.txt
 npmcfg.txt
 ports.txt
 *.pid
+
+# service runtime data (may contain real vehicle data / PII — never commit)
+/mini-services/py-extractor/data/

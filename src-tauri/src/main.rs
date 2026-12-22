@@ -85,6 +85,7 @@ fn spawn_backend(app: &tauri::App, port: u16) -> Option<Child> {
         .env("EXTRACTOR_PORT", port.to_string())
         .env("EXTRACTOR_DATA_DIR", &data_dir)
         .env("EXTRACTOR_PARENT_WATCHDOG", "1")
+        .env("EXTRACTOR_DESKTOP", "1")
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
@@ -119,8 +120,36 @@ fn wait_until_ready(port: u16, backend: &Arc<BackendProcess>, timeout: Duration)
     }
 }
 
+/// تثبيت تحديث سطح المكتب: يشغّل ملف المثبّت (وضع صامت /S) ثم يغلق التطبيق
+/// بعد لحظة كي يتمكن المثبّت من استبدال ملفات البرنامج.
+#[tauri::command]
+fn install_update(app: tauri::AppHandle, installer_path: String) -> Result<(), String> {
+    let path = PathBuf::from(&installer_path);
+    let is_exe = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("exe"))
+        .unwrap_or(false);
+    if !path.is_file() || !is_exe {
+        return Err("ملف التحديث غير موجود أو غير صالح".into());
+    }
+    Command::new(&path)
+        .arg("/S")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("تعذر تشغيل مثبّت التحديث: {e}"))?;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        app.exit(0);
+    });
+    Ok(())
+}
+
 fn main() {
     let app = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![install_update])
         .setup(|app| {
             let port = pick_free_port();
             let child = spawn_backend(app, port);
@@ -141,7 +170,7 @@ fn main() {
 
                 let builder =
                     WebviewWindowBuilder::new(&handle, "main", WebviewUrl::App("index.html".into()))
-                        .title("المستخرج الأسطوري v7.1")
+                        .title("المستخرج الأسطوري v7.2")
                         .inner_size(1400.0, 900.0)
                         .min_inner_size(1024.0, 700.0)
                         .resizable(true)

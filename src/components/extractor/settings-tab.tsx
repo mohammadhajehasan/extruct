@@ -172,7 +172,10 @@ const [auditLoading, setAuditLoading] = useState(false);
   const [providersChecking, setProvidersChecking] = useState(false);
   // 16: فحص الرمز/الحصة
   const [quotaChecking, setQuotaChecking] = useState(false);
-  const [quota, setQuota] = useState<ProviderQuota | null>(null);
+  // الرصيد مرتبط بمفتاح المزود/الرابط الذي فُحص له — لا يُعرض بعد تبديلهما
+  const [quotaState, setQuotaState] = useState<{ key: string; data: ProviderQuota } | null>(null);
+  const quotaScopeKey = `${settings.provider}|${settings.baseUrl}`;
+  const quota = quotaState && quotaState.key === quotaScopeKey ? quotaState.data : null;
   const modelQuotaMap = useExtractorStore((s) => s.modelQuotaMap);
   // حصة التوكنز لكل نموذج (البوابات لا تعلنها): تحرير سطري داخل بطاقة التوكنز
   const [limitEdit, setLimitEdit] = useState<string | null>(null);
@@ -224,11 +227,6 @@ const [auditLoading, setAuditLoading] = useState(false);
     const draft = getProviderKey(st, st.provider);
     setTimeout(() => setKeyDraft(draft), 0);
   }, [savedKey]);
-
-  // رصيد سابق لمزود آخر لا يخص المزود النشط — لا يُعرض كأنه رصيده
-  useEffect(() => {
-    setQuota(null);
-  }, [settings.provider, settings.baseUrl]);
 
   // البروفايلات
   useEffect(() => {
@@ -538,10 +536,11 @@ const [auditLoading, setAuditLoading] = useState(false);
       return;
     }
     setQuotaChecking(true);
-    setQuota(null);
+    setQuotaState(null);
+    const scopeKey = `${settings.provider}|${settings.baseUrl}`;
     try {
       const q = await providerQuota(url, keyToCheck);
-      setQuota(q);
+      setQuotaState({ key: scopeKey, data: q });
       // subdu per-model quota data in the store so progress bars appear next
       // to each model in the radio group after clicking "فحص الرصيد"
       if (q.tokens?.models) {
@@ -601,19 +600,23 @@ const [auditLoading, setAuditLoading] = useState(false);
     try {
       const res = await setTokenLimit(url, model, value > 0 ? value : null);
       if (res.tokens) {
-        setQuota((q) =>
-          q && q.tokens
+        const scopeKey = `${settings.provider}|${settings.baseUrl}`;
+        setQuotaState((s) =>
+          s && s.key === scopeKey && s.data.tokens
             ? {
-                ...q,
-                tokens: {
-                  ...q.tokens,
-                  ...res.tokens,
-                  // القيم المعلنة من البوابة تبقى كما هي
-                  remaining: q.tokens.remaining,
-                  remaining_note_ar: q.tokens.remaining_note_ar,
+                key: s.key,
+                data: {
+                  ...s.data,
+                  tokens: {
+                    ...s.data.tokens,
+                    ...res.tokens,
+                    // القيم المعلنة من البوابة تبقى كما هي
+                    remaining: s.data.tokens.remaining,
+                    remaining_note_ar: s.data.tokens.remaining_note_ar,
+                  },
                 },
               }
-            : q
+            : s
         );
       }
       toast.success(

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-main.py — خدمة "المستخرج الأسطوري" v7.1 (FastAPI على المنفذ 8000).
+main.py — خدمة "المستخرج الأسطوري" v7.2 (FastAPI على المنفذ 8000).
 تجمع كل وحدات core/ وتنفذ عقد API الملزم: /home/z/my-project/docs/api-contract.md
 
 مبادئ ملزمة مطبقة هنا:
@@ -17,7 +17,7 @@ import time
 from contextlib import asynccontextmanager
 from typing import List, Optional
 
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
@@ -25,17 +25,65 @@ from pydantic import BaseModel
 
 from core import analyzer, audit, benchmark, consensus, enhancer, evaluator
 from core import exporter, extractor, glossary, kb, mechanic, merger, modelimg
-from core import pdfio, planner, providers, tuner, usage as token_usage, verifier
+from core import pdfio, planner, providers, security, tuner, updater
+from core import usage as token_usage, verifier
+from core.version import VERSION
 
 SERVICE = "py-extractor"
-VERSION = "7.1"
 
 MODULES = ["pdfio", "providers", "extractor", "enhancer", "analyzer",
            "planner", "evaluator", "tuner", "consensus", "verifier",
            "glossary", "mechanic", "kb", "merger", "exporter", "audit",
-           "benchmark"]
+           "benchmark", "updater"]
 
 app = FastAPI(title="المستخرج الأسطوري — py-extractor", version=VERSION)
+
+
+# ═══════════════ الحماية: توكن اختياري + حد معدل + سقف جسم ═══════════════
+# تُسجَّل قبل CORSMiddleware كي يكون CORS هو الغلاف الخارجي فتصل ترويساته
+# مع ردود 401/413/429 أيضاً.
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    path = request.url.path or ""
+    if path.startswith("/api/") and security.API_TOKEN and path != "/api/health":
+        if request.headers.get("x-api-token", "") != security.API_TOKEN:
+            return JSONResponse(status_code=401, content={
+                "ok": False, "error": "invalid api token",
+                "error_ar": "توكن API غير صالح — تحقق من إعداد EXTRACTOR_API_TOKEN",
+                "error_type": "auth_invalid"})
+    if not security.rate_limit_ok(request):
+        return JSONResponse(status_code=429, content={
+            "ok": False, "error": "rate limit exceeded",
+            "error_ar": "طلبات كثيرة جداً — انتظر دقيقة ثم أعد المحاولة",
+            "error_type": "rate_limited"})
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > security.MAX_BODY_BYTES:
+                mb = max(1, security.MAX_BODY_BYTES // (1024 * 1024))
+                return JSONResponse(status_code=413, content={
+                    "ok": False, "error": "file_too_large",
+                    "error_ar": f"حجم الطلب يتجاوز الحد المسموح ({mb} ميغابايت) — قسّم الملف ثم أعد المحاولة",
+                    "error_type": "file_too_large"})
+        except ValueError:
+            pass
+    return await call_next(request)
+
+
+# سقف عام لعدد عمليات الاستخراج المتزامنة (حماية الذاكرة والمزودات)
+_EXTRACT_SEM = asyncio.Semaphore(
+    max(1, int(os.environ.get("EXTRACTOR_MAX_CONCURRENT_EXTRACT", "4"))))
+
+
+def _reject_urls(*urls: Optional[str]) -> Optional[dict]:
+    """يرفض base_url غير الآمن (SSRF/عنوان شبكة خاصة) برد عربي مصنّف."""
+    for u in urls:
+        msg = security.validate_base_url(u)
+        if msg:
+            return {"ok": False, "error": msg, "error_ar": msg,
+                    "error_type": "invalid_base_url"}
+    return None
+
 
 # CORS للواجهة الأمامية على Render (frontend + backend على Render)
 # نطاقات مسموحة: محلي + نطاقات Render الإنتاجية.
@@ -259,10 +307,27 @@ async def health():
               capabilities=capabilities())
 
 
+# ═══════════════ التحديث: GET /api/update/check + POST /api/update/apply ═══════════════
+
+@app.get("/api/update/check")
+async def update_check():
+    """يقارن الإصدار الحالي بأحدث إصدار منشور على GitHub Releases."""
+    return await asyncio.to_thread(updater.check_update)
+
+
+@app.post("/api/update/apply")
+async def update_apply():
+    """ينزّل ملف التحديث (نسخة سطح المكتب) ويعيد مساره لتشغيل المثبّت."""
+    return await asyncio.to_thread(updater.download_update)
+
+
 # ═══════════════ POST /api/providers/models ═══════════════
 
 @app.post("/api/providers/models")
 async def providers_models(req: ModelsReq):
+    bad = _reject_urls(req.base_url)
+    if bad:
+        return bad
     payload = await asyncio.to_thread(
         providers.models_payload, req.base_url, req.api_key, int(req.timeout))
     # لا نسجل المفتاح إطلاقاً — فقط المصدر وعدد النماذج
@@ -277,6 +342,9 @@ async def providers_models(req: ModelsReq):
 @app.post("/api/providers/health")
 async def providers_health(req: HealthCheckReq):
     """فحص توفر خفيف لمزود واحد (ping /models) — لا يُخزَّن شيء على القرص."""
+    bad = _reject_urls(req.base_url)
+    if bad:
+        return bad
     ping = await asyncio.to_thread(
         providers.ping_provider, req.base_url, req.api_key, float(req.timeout))
     # لا يُسجَّل أي مفتاح — فقط المضيف ونتيجة الفحص
@@ -290,6 +358,9 @@ async def providers_health(req: HealthCheckReq):
 async def providers_health_batch(req: HealthBatchReq):
     """فحص متوازٍ لكل المزودات — فشل عنصر لا يُسقط البقية."""
     specs = list(req.providers or [])
+    bad = _reject_urls(*(s.base_url for s in specs))
+    if bad:
+        return bad
 
     async def _one(spec: HealthProviderSpec):
         try:
@@ -321,6 +392,9 @@ class QuotaReq(BaseModel):
 @app.post("/api/providers/quota")
 async def providers_quota(req: QuotaReq):
     """فحص الرصيد/الحصة المتاحة للمزود الواحد."""
+    bad = _reject_urls(req.base_url)
+    if bad:
+        return bad
     ping = await asyncio.to_thread(
         providers.check_provider_quota, req.base_url, req.api_key, float(req.timeout))
     audit.log("provider.quota", target=ping.get("host") or "",
@@ -712,9 +786,13 @@ def _do_extract(req: ExtractReq) -> dict:
 
 @app.post("/api/extract")
 async def extract(req: ExtractReq):
+    bad = _reject_urls(req.base_url)
+    if bad:
+        return bad
     t0 = time.time()
     try:
-        res = await asyncio.to_thread(_do_extract, req)
+        async with _EXTRACT_SEM:
+            res = await asyncio.to_thread(_do_extract, req)
     except extractor.ProviderError as e:  # قبل RuntimeError (فئة فرعية منها) — 15.10
         return {"ok": False, "error": str(e),
                 "detail": safe_detail(e),
@@ -760,6 +838,9 @@ async def extract_failover(req: FailoverReq):
     chain = list(req.chain or [])
     if not chain:
         return err("chain مطلوبة (سلسلة مزودين بالترتيب)")
+    bad = _reject_urls(*(link.base_url for link in chain))
+    if bad:
+        return bad
 
     # === الإعداد للمثيلات الفرعية ===
     # (وفق العقد: تنفيذ متسلسل حقيقي، لا متوازٍ — تراجع من مصدر إلى التالي)
@@ -800,7 +881,8 @@ async def extract_failover(req: FailoverReq):
             continue
         lt0 = time.time()
         try:
-            res = await asyncio.to_thread(_do_extract, sub)
+            async with _EXTRACT_SEM:
+                res = await asyncio.to_thread(_do_extract, sub)
         except Exception as e:  # noqa: BLE001 — كل مزود معزول بخطئه
             et = getattr(e, "error_type", None) or providers.classify_exception(e)
             et_val = getattr(et, "value", None) or (et if isinstance(et, str) else "unknown")
@@ -943,11 +1025,15 @@ async def consensus_vote(req: ConsensusReq):
 
 @app.post("/api/benchmark")
 async def benchmark_run(req: BenchmarkReq):
+    bad = _reject_urls(req.base_url)
+    if bad:
+        return bad
     t0 = time.time()
     try:
-        result = await asyncio.to_thread(
-            benchmark.run_benchmark, req.image_b64, req.models, req.provider,
-            req.base_url, req.api_key, float(req.timeout))
+        async with _EXTRACT_SEM:
+            result = await asyncio.to_thread(
+                benchmark.run_benchmark, req.image_b64, req.models, req.provider,
+                req.base_url, req.api_key, float(req.timeout))
     except Exception as e:  # noqa: BLE001
         return err(f"فشل سباق النماذج: {e}")
     audit.log("benchmark", target=f"{len(req.models)} نماذج",

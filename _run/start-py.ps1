@@ -2,7 +2,7 @@
 # تشغيل خدمة الاستخراج Python (FastAPI) على المنفذ 8000
 $ErrorActionPreference = 'Continue'
 $root = 'C:\Users\Ahmad\Desktop\final-extruct'
-$app = Join-Path $root 'extruct\mini-services\py-extractor'
+$app = Join-Path $root 'mini-services\py-extractor'
 $logDir = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 

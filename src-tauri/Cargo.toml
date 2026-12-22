@@ -1,7 +1,7 @@
 [package]
 name = "al-mustakhrij"
-version = "7.1.0"
-description = "المستخرج الأسطوري v7.1 — تطبيق سطح مكتب (Tauri/Rust)"
+version = "7.2.0"
+description = "المستخرج الأسطوري v7.2 — تطبيق سطح مكتب (Tauri/Rust)"
 authors = ["mohammadhajehasan"]
 edition = "2021"
 

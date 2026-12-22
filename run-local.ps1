@@ -5,7 +5,7 @@
 $ErrorActionPreference = 'Stop'
 $root = 'C:\Users\Ahmad\Desktop\final-extruct'
 $pyDir = Join-Path $root 'mini-services\py-extractor'
-$webDir = Join-Path $root 'extruct'
+$webDir = $root
 $logDir = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 

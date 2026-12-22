@@ -32,6 +32,7 @@ import {
   Zap,
   Clock,
   AlertTriangle,
+  Square,
 } from "lucide-react";
 import { readFileAsDataUrl } from "./image-drop-zone";
 import { CsvGrid } from "./csv-grid";
@@ -59,6 +60,11 @@ import {
   extractErrorInfo,
 } from "@/lib/extractor/api";
 
+/** هل الخطأ ناتج عن إجهاض الطلب من المستخدم (زر إلغاء الاستخراج)؟ */
+function isAbortError(e: unknown): boolean {
+  return (e as { name?: string } | null)?.name === "AbortError";
+}
+
 export function TablesTab() {
   const images = useExtractorStore((s) => s.images);
   const addImages = useExtractorStore((s) => s.addImages);
@@ -84,12 +90,14 @@ export function TablesTab() {
   const [batchTotal, setBatchTotal] = useState(0);
   const [batchDone, setBatchDone] = useState(0);
   const [merging, setMerging] = useState(false);
-  const [merged, setMerged] = useState<{ headers: string[]; rows: string[][]; removed: number } | null>(null);
+  const [merged, setMerged] = useState<{ headers: string[]; rows: string[][]; removed: number; base: unknown[] } | null>(null);
   const [exporting, setExporting] = useState<string | null>(null);
 
   const [mergeMultipleImages, setMergeMultipleImages] = useState(false);
   // F-07 حارس الانطلاق المزدوج — ref فوري قبل تطبيق حالة disabled
   const batchRunningRef = useRef(false);
+  // إلغاء الاستخراج: متحكّم إجهاض الطلب الجاري — زر «إلغاء الاستخراج» يجهضه
+  const abortRef = useRef<AbortController | null>(null);
 
   // عداد المدة: يحدّث كل ثانية طالما أن الاستخراج قيد التشغيل
   useEffect(() => {
@@ -298,7 +306,7 @@ export function TablesTab() {
    * عند النجاح تُحذف النتائج المفردة/المدمجة السابقة لهذه الصور حتى لا تتكرر
    * الصفوف في التصدير؛ وعند الفشل تُسجَّل في قائمة الأفلاس (لا Toast وحده).
    */
-  const runMergedExtraction = async (opts?: { silent?: boolean; imageId?: string }) => {
+  const runMergedExtraction = async (opts?: { silent?: boolean; imageId?: string; signal?: AbortSignal }) => {
     if (images.length === 0) {
       toast.info("لا توجد صور في الطابور");
       return;
@@ -314,6 +322,7 @@ export function TablesTab() {
         timeout: Math.max(180, images.length * 120),
         concurrency: settings.concurrency,
         consensus: settings.consensusEnabled,
+        signal: opts?.signal,
       });
       const grid = parseTableCsv(cleanCsvText(res.text));
       const csv = toCsvText(grid);
@@ -343,20 +352,24 @@ export function TablesTab() {
       const notice = failoverNotice(res);
       if (notice) toast.warning(notice);
     } catch (e) {
-      showExtractError(e, { fallback: "فشل الاستخراج المدمج" });
-      const info = extractErrorInfo(e);
-      addFailure({
-        imageId: "merged_all",
-        mode: "tables",
-        error: info.error,
-        error_ar: info.error_ar,
-        error_type: info.error_type,
-        error_detail: info.error_detail,
-        attempts_detail: info.attempts_detail,
-        timestamp: Date.now(),
-        imageDataUrl: images[0]?.dataUrl,
-        imageName: `دمج ${images.length} صورة`,
-      });
+      if (isAbortError(e)) {
+        toast.info("أُلغي الاستخراج");
+      } else {
+        showExtractError(e, { fallback: "فشل الاستخراج المدمج" });
+        const info = extractErrorInfo(e);
+        addFailure({
+          imageId: "merged_all",
+          mode: "tables",
+          error: info.error,
+          error_ar: info.error_ar,
+          error_type: info.error_type,
+          error_detail: info.error_detail,
+          attempts_detail: info.attempts_detail,
+          timestamp: Date.now(),
+          imageDataUrl: images[0]?.dataUrl,
+          imageName: `دمج ${images.length} صورة`,
+        });
+      }
     } finally {
       if (!opts?.silent) setExtractingId(null);
       setExtractStartedAt(null);
@@ -364,10 +377,17 @@ export function TablesTab() {
   };
 
   // silent: داخل الدفعة المتوازية — لا يلمس extractingId (=path indicator)
-  const doExtract = async (imageId: string, opts?: { silent?: boolean }) => {
+  const doExtract = async (imageId: string, opts?: { silent?: boolean; signal?: AbortSignal }) => {
+    const ownController = opts?.signal ? null : new AbortController();
+    if (ownController) abortRef.current = ownController;
+    const signal = opts?.signal ?? ownController!.signal;
     // عند تفعيل "جميع الصور = جدول واحد": نستخرج كل صور الطابور كجدول واحد
     if (mergeMultipleImages) {
-      await runMergedExtraction({ silent: opts?.silent, imageId });
+      try {
+        await runMergedExtraction({ silent: opts?.silent, imageId, signal });
+      } finally {
+        if (ownController && abortRef.current === ownController) abortRef.current = null;
+      }
       return;
     }
 
@@ -384,6 +404,7 @@ export function TablesTab() {
         merge: false,
         concurrency: settings.concurrency,
         consensus: settings.consensusEnabled,
+        signal,
       });
       const grid = parseTableCsv(cleanCsvText(res.text));
       const csv = toCsvText(grid);
@@ -411,6 +432,10 @@ export function TablesTab() {
       const notice = failoverNotice(res);
       if (notice) toast.warning(notice);
 } catch (e) {
+       if (isAbortError(e)) {
+         // أُلغي من المستخدم — لا يُسجَّل فشل ولا رسالة خطأ
+         toast.info("أُلغي الاستخراج");
+       } else {
        // 15.10.2: رسالة مفصلة حسب نوع الخطأ (لا رسالة عامة)
        showExtractError(e, { fallback: "فشل الاستخراج" });
 
@@ -428,7 +453,9 @@ export function TablesTab() {
              timestamp: Date.now()
            });
          }
+       }
        } finally {
+        if (ownController && abortRef.current === ownController) abortRef.current = null;
         if (!opts?.silent) setExtractingId(null);
         setExtractStartedAt(null);
       }
@@ -446,16 +473,26 @@ export function TablesTab() {
       await runExtraction();
     } finally {
       batchRunningRef.current = false;
+      abortRef.current = null;
     }
   };
 
+  // إيقاف الاستخراج الجاري: يجهض طلب الشبكة الحالي ويمنع بدء بقية الصور
+  const cancelExtraction = () => {
+    if (!abortRef.current) return;
+    abortRef.current.abort();
+    toast.info("جارٍ إلغاء الاستخراج…");
+  };
+
   const runExtraction = async () => {
+    const ac = new AbortController();
+    abortRef.current = ac;
     if (mergeMultipleImages) {
       // جميع الصور المرفقة = جدول واحد (TABLES_MERGE_PROMPT)
       setBatchTotal(1);
       setBatchDone(0);
       try {
-        await runMergedExtraction({ silent: true });
+        await runMergedExtraction({ silent: true, signal: ac.signal });
       } finally {
         setBatchTotal(0);
         setBatchDone(0);
@@ -477,9 +514,11 @@ export function TablesTab() {
     setExtractStartedAt(Date.now());
 
     for (const item of pending) {
+      if (ac.signal.aborted) break;
       try {
         const b64 = await getExtractB64(item);
-        const res = await smartExtract({ mode: "tables", imagesB64: [b64], merge: false, concurrency: settings.concurrency, consensus: settings.consensusEnabled });
+        if (ac.signal.aborted) break;
+        const res = await smartExtract({ mode: "tables", imagesB64: [b64], merge: false, concurrency: settings.concurrency, consensus: settings.consensusEnabled, signal: ac.signal });
         const grid = parseTableCsv(cleanCsvText(res.text));
         const csv = toCsvText(grid);
         if (!csv || csv.trim() === "-" || csv.trim() === "") continue;
@@ -496,6 +535,7 @@ export function TablesTab() {
         });
         queueMarkedCells(grid, item.id, resultId, item.name);
       } catch (e) {
+        if (isAbortError(e)) break; // أُلغي من المستخدم — توقف عن بقية الصور
         showExtractError(e, { fallback: "فشل الاستخراج" });
         // فشل عنصر الدفعة يُسجَّل في الأفلاس أيضاً — لا يبقى Toast وحده
         const info = extractErrorInfo(e);
@@ -516,6 +556,8 @@ export function TablesTab() {
     }
     setBatchTotal(0);
     setBatchDone(0);
+    setExtractStartedAt(null);
+    if (ac.signal.aborted) toast.info("أُلغي الاستخراج — النتائج المكتملة محفوظة");
   };
 
   // ---------- الدمج والتصدير ----------
@@ -565,18 +607,17 @@ export function TablesTab() {
     return { headers, rows };
   }, [tableResults]);
 
-  // أي تغيير في النتائج يُبطل دمجًا سابقًا حتى لا يُصدَّر جدول قديم غير محدَّث
-  useEffect(() => {
-    setMerged(null);
-  }, [tableResults]);
+  // أي تغيير في النتائج يُبطل دمجًا سابقًا حتى لا يُصدَّر جدول قديم غير محدَّث.
+  // نطابق مرجع مصفوفة النتائج بدل useEffect (يمنع setState داخل effect).
+  const activeMerged = merged && merged.base === tableResults ? merged : null;
 
   // البيانات الفعلية التي ستُصدَّر (المدمجة إن وُجدت) + إحصاء الخلايا المعلَّمة
   const exportPreview = useMemo(
     () => ({
-      headers: merged?.headers ?? allRowsData.headers,
-      rows: merged?.rows ?? allRowsData.rows,
+      headers: activeMerged?.headers ?? allRowsData.headers,
+      rows: activeMerged?.rows ?? allRowsData.rows,
     }),
-    [merged, allRowsData]
+    [activeMerged, allRowsData]
   );
 
   const markedSummary = useMemo(
@@ -595,7 +636,7 @@ export function TablesTab() {
       // بين الصور ليس متلاصقًا بالضرورة. لنتيجة واحدة نكتفي بالمتلاصق (boundary).
       const mode = tableResults.length > 1 ? "global" : "boundary";
       const res = await mergeRows(allRowsData.rows, allRowsData.headers, mode);
-      setMerged({ headers: allRowsData.headers, rows: res.rows, removed: res.removed });
+      setMerged({ headers: allRowsData.headers, rows: res.rows, removed: res.removed, base: tableResults });
       toast.success(`تم الدمج — أُزيل ${res.removed} صف مكرر`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "فشل الدمج");
@@ -762,6 +803,17 @@ export function TablesTab() {
                 <Zap className="h-4 w-4 me-1" />
               )}
               {extractAllLabel}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="min-h-11 border-destructive/50 text-destructive hover:bg-destructive/10"
+              onClick={cancelExtraction}
+              disabled={batchTotal === 0 && extractingId === null}
+              title="إيقاف عملية الاستخراج الجارية"
+            >
+              <Square className="h-4 w-4 me-1" />
+              إلغاء الاستخراج
             </Button>
           </div>
         }
@@ -966,9 +1018,9 @@ export function TablesTab() {
             <Button variant="outline" className="min-h-11" onClick={doMerge} disabled={merging}>
               {merging ? <Loader2 className="h-4 w-4 me-1 animate-spin" /> : <Merge className="h-4 w-4 me-1" />}
               دمج وإزالة التكرار
-              {merged && merged.removed > 0 && (
+              {activeMerged && activeMerged.removed > 0 && (
                 <Badge className="ms-2 bg-tertiary/20 text-tertiary border border-tertiary/40">
-                  أُزيل {merged.removed}
+                  أُزيل {activeMerged.removed}
                 </Badge>
               )}
             </Button>

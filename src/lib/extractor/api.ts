@@ -1,4 +1,4 @@
-// عميل خدمة Python — المستخرج الأسطوري v7.1
+// عميل خدمة Python — المستخرج الأسطوري v7.2
 // لكل الاستداءات عنوان مطلق لـ backend (PY_EXTRACTOR_URL / NEXT_PUBLIC_PY_BASE)
 // بدون بروكسي — يربط الخادم مباشرة:
 //   - محلياً: NEXT_PUBLIC_PY_BASE=http://127.0.0.1:8000/api (افتراضي إذا لم يُضبط)
@@ -23,6 +23,17 @@ const raw =
 export const PY = raw.replace(/\/$/, "");
 
 type Json = Record<string, unknown>;
+
+// توكن API اختياري (للنشر الخاص): يُضاف تلقائياً لكل طلب إذا ضُبط وقت البناء
+const API_TOKEN = (process.env.NEXT_PUBLIC_EXTRACTOR_API_TOKEN || "").trim();
+
+/** يضيف ترويسة X-API-Token إن وُجد توكن مضبوط — وإلا يعيد options كما هي */
+function withAuth(init: RequestInit = {}): RequestInit {
+  if (!API_TOKEN) return init;
+  const headers = new Headers(init.headers);
+  headers.set("X-API-Token", API_TOKEN);
+  return { ...init, headers };
+}
 
 /**
  * خطأ مصنّف من الخلفية (15.10 المرونة الإقليمية):
@@ -81,8 +92,10 @@ async function pyFetch<T = Json>(path: string, options: RequestInit = {}): Promi
   const url = `${PY}/${path}`;
   let res: Response;
   try {
-    res = await fetch(url, options);
-  } catch {
+    res = await fetch(url, withAuth(options));
+  } catch (e) {
+    // الطلب أُلغي من المستخدم (زر إلغاء الاستخراج) — يُعاد الخطأ كما هو ليميّزه المستدعي
+    if ((e as { name?: string } | null)?.name === "AbortError") throw e;
     // الشبكة نفسها ساقطة (الخادم لا يرد إطلاقاً — DNS/إقلاع/انقطاع)
     throw new Error("تعذر الوصول إلى خدمة الاستخراج — تحقق من الشبكة أو أن الخدمة تعمل");
   }
@@ -176,7 +189,7 @@ export async function fetchModels(
   // ملاحظة: استجابة {ok:false, source:"fallback", models:[...]} ليست خطأ اتصال —
   // إنما قائمة احتياطية مقصودة من الخدمة مع رسالة السبب، فتُعاد كما هي
   // لتعرضها الواجهة (قائمة + تحذير). الخطأ يُرمى فقط عند فشل HTTP/الاتصال.
-  const res = await fetch(`${PY}/providers/models`, jsonInit("POST", { base_url: baseUrl, api_key: apiKey || undefined, timeout }));
+  const res = await fetch(`${PY}/providers/models`, withAuth(jsonInit("POST", { base_url: baseUrl, api_key: apiKey || undefined, timeout })));
   let json: Json | null = null;
   try {
     json = (await res.json()) as Json;
@@ -245,6 +258,8 @@ export async function extract(args: {
    handwriting?: boolean;
    /** تحويل الأرقام العربية/الشرقية إلى لاتينية بعد الاستخراج (اختياري) */
    convertDigits?: boolean;
+   /** إشارة إجهاض الطلب من الواجهة (زر إلغاء الاستخراج) */
+   signal?: AbortSignal;
 }): Promise<{ text: string; parsed?: unknown; attempts: number; model: string; elapsed_ms: number }> {
    // Merge concurrency and consensus into extra for backward compatibility
    const mergedExtra = {
@@ -253,20 +268,19 @@ export async function extract(args: {
      ...(args.consensus !== undefined ? { consensus: args.consensus } : {}),
      ...(args.handwriting !== undefined ? { handwriting: args.handwriting } : {}),
    };
-   return pyFetch(
-     "extract",
-     jsonInit("POST", {
-       mode: args.mode,
-       images_b64: args.imagesB64,
-       provider: args.provider,
-       model: args.model,
-       base_url: args.baseUrl || undefined,
-       api_key: args.apiKey || undefined,
-       extra: mergedExtra,
-       merge: args.merge || undefined,
-       convert_digits: args.convertDigits || undefined,
-     })
-   );
+   const init = jsonInit("POST", {
+     mode: args.mode,
+     images_b64: args.imagesB64,
+     provider: args.provider,
+     model: args.model,
+     base_url: args.baseUrl || undefined,
+     api_key: args.apiKey || undefined,
+     extra: mergedExtra,
+     merge: args.merge || undefined,
+     convert_digits: args.convertDigits || undefined,
+   });
+   if (args.signal) init.signal = args.signal;
+   return pyFetch("extract", init);
  }
 
 // ---------- 15.10 المرونة الإقليمية: فحص توفر المزودين (Health Check) ----------
@@ -409,6 +423,8 @@ export async function extractWithFailover(args: {
    handwriting?: boolean;
    /** تحويل الأرقام العربية/الشرقية إلى لاتينية بعد الاستخراج (اختياري) */
    convertDigits?: boolean;
+   /** إشارة إجهاض الطلب من الواجهة (زر إلغاء الاستخراج) */
+   signal?: AbortSignal;
 }): Promise<{
    text: string;
    parsed?: unknown;
@@ -435,10 +451,9 @@ export async function extractWithFailover(args: {
    };
    if (args.concurrency !== undefined) (body as Record<string, unknown>).concurrency = args.concurrency;
    if (args.consensus !== undefined) (body as Record<string, unknown>).consensus = args.consensus;
-   return pyFetch(
-     "extract/failover",
-     jsonInit("POST", body)
-   );
+   const init = jsonInit("POST", body);
+   if (args.signal) init.signal = args.signal;
+   return pyFetch("extract/failover", init);
  }
 
 export async function groupFaces(items: { label: string; image_b64: string }[]): Promise<{
@@ -467,6 +482,76 @@ export async function consensus(results: { source: string; fields: Record<string
   review_count: number;
 }> {
   return pyFetch("consensus", jsonInit("POST", { results }));
+}
+
+// ---------- التحديث: فحص أحدث إصدار وتنزيله ----------
+
+export interface UpdateCheckResponse {
+  ok: boolean;
+  current: string;
+  latest: string | null;
+  update_available: boolean;
+  tag?: string;
+  release_name?: string;
+  release_url?: string;
+  published_at?: string | null;
+  notes?: string;
+  desktop?: boolean;
+  can_auto_update?: boolean;
+  asset?: { name?: string; size?: number; url?: string } | null;
+  download_url?: string;
+  error_type?: string;
+  error_ar?: string;
+}
+
+export interface UpdateApplyResponse extends Partial<UpdateCheckResponse> {
+  ok: boolean;
+  downloaded?: boolean;
+  dry_run?: boolean;
+  installer_path?: string;
+  asset_name?: string;
+  size?: number;
+  message_ar?: string;
+}
+
+/** خطأ PyApiError/الشبكة → استجابة موحّدة للواجهة (بدل رمي استثناء) */
+function updateFailure<T extends { ok: boolean; error_ar?: string; error_type?: string }>(
+  e: unknown
+): T {
+  if (e instanceof PyApiError) {
+    return {
+      ...((e.payload ?? {}) as Record<string, unknown>),
+      ok: false,
+      error_type: e.errorType ?? e.payload?.error_type,
+      error_ar: e.errorAr ?? e.message,
+    } as T;
+  }
+  return {
+    ok: false,
+    error_type: "network_down",
+    error_ar: e instanceof Error ? e.message : "تعذر الاتصال بخدمة التحديث",
+  } as T;
+}
+
+/** يتحقق من وجود إصدار أحدث على مصدر الإصدارات */
+export async function checkUpdate(): Promise<UpdateCheckResponse> {
+  try {
+    return await pyFetch<UpdateCheckResponse>("update/check");
+  } catch (e) {
+    return updateFailure<UpdateCheckResponse>(e);
+  }
+}
+
+/** ينزّل التحديث (سطح المكتب) ويعيد مسار المثبّت أو سبب عدم الإمكان */
+export async function applyUpdate(): Promise<UpdateApplyResponse> {
+  try {
+    return await pyFetch<UpdateApplyResponse>(
+      "update/apply",
+      withAuth({ method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+    );
+  } catch (e) {
+    return updateFailure<UpdateApplyResponse>(e);
+  }
 }
 
 export async function runBenchmark(args: {
@@ -507,11 +592,11 @@ export async function exportFile(
   headers: string[],
   rows: string[][]
 ): Promise<void> {
-  const res = await fetch(`${PY}/export`, {
+  const res = await fetch(`${PY}/export`, withAuth({
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ kind, format, headers, rows }),
-  });
+  }));
   if (!res.ok) {
     let err = `فشل التصدير (${res.status})`;
     try {
