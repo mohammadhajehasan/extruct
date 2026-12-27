@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Button,
@@ -19,6 +19,7 @@ import {
 import {
   ArrowUpFromLine,
   Download,
+  FileText,
   Loader2,
   Send,
   Trash2,
@@ -27,6 +28,7 @@ import {
 import { ImageDropZone, readFileAsDataUrl } from "./image-drop-zone";
 import { useExtractorStore } from "@/lib/extractor/store";
 import { getEnhanceB64 } from "@/lib/extractor/imaging";
+import { buildImagesPdf } from "@/lib/extractor/image-pdf";
 import { mapPool } from "@/lib/extractor/pool";
 import {
   parsePdf,
@@ -71,6 +73,13 @@ export function UpscaleTab() {
   const [done, setDone] = useState(0);
   const [slider, setSlider] = useState(50);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** حالة التنزيل الجاري — تُغذّي شريط التقدم والإشعارات */
+  const [exporting, setExporting] = useState<{
+    kind: "images" | "pdf";
+    done: number;
+    total: number;
+  } | null>(null);
+  const downloadBusyRef = useRef(false);
   const settings = useExtractorStore((s) => s.settings);
 
   const ensureProfiles = async () => {
@@ -178,23 +187,137 @@ export function UpscaleTab() {
     }
   };
 
-  const downloadResult = (item: UpscaleItem) => {
+  const imageFileName = (item: UpscaleItem) => {
+    // إزالة امتداد الصورة الأصلي قبل إضافة .png (منع الاسم المكرر foo.png.png)
+    // والاحتفاظ بالحروف العربية في اسم الملف بدل تحويلها لشرطات سفلية
+    const base = item.name
+      .replace(/\.(png|jpe?g|webp|bmp|tiff?|gif)$/i, "")
+      .replace(/[^\p{L}\p{N}_.\-]+/gu, "_")
+      .replace(/^[_.\-]+|[_.\-]+$/g, "") || "image";
+    return `upscaled_${targetDpi}dpi_${base}.png`;
+  };
+
+  /** تنزيل صورة واحدة بلا إشعار — يُستخدم داخل التنزيل الجماعي */
+  const saveImageFile = (item: UpscaleItem) => {
     if (!item.resultB64) return;
     const a = document.createElement("a");
     a.href = b64ToDataUrl(item.resultB64);
-    a.download = `upscaled_${targetDpi}dpi_${item.name.replace(/[^\w\-.]+/g, "_")}.png`;
+    a.download = imageFileName(item);
     document.body.appendChild(a);
     a.click();
     a.remove();
   };
 
-  const downloadAll = () => {
+  const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+
+  const downloadResult = (item: UpscaleItem) => {
+    if (!item.resultB64) return;
+    const toastId = `upscale-one-${item.id}`;
+    toast.loading("بدأ تنزيل الصورة…", { id: toastId, description: item.name });
+    saveImageFile(item);
+    window.setTimeout(() => {
+      toast.success("اكتمل تنزيل الصورة", {
+        id: toastId,
+        description: imageFileName(item),
+      });
+    }, 400);
+  };
+
+  const downloadAll = async () => {
     const ready = items.filter((i) => i.resultB64);
     if (ready.length === 0) {
       toast.warning("لا نتائج بعد — نفّذ رفع الدقة أولاً");
       return;
     }
-    ready.forEach((item, idx) => setTimeout(() => downloadResult(item), idx * 400));
+    if (downloadBusyRef.current) return;
+    downloadBusyRef.current = true;
+    const toastId = "upscale-download-images";
+    setExporting({ kind: "images", done: 0, total: ready.length });
+    toast.loading(`بدأ تنزيل ${ready.length} صورة…`, {
+      id: toastId,
+      description: "تُنزَّل كل صورة كملف PNG منفصل",
+    });
+    try {
+      for (let i = 0; i < ready.length; i++) {
+        saveImageFile(ready[i]);
+        setExporting({ kind: "images", done: i + 1, total: ready.length });
+        if (i < ready.length - 1) {
+          toast.loading("جارٍ تنزيل الصور…", {
+            id: toastId,
+            description: `${i + 1} / ${ready.length} — ${ready[i].name}`,
+          });
+          await sleep(400);
+        }
+      }
+      await sleep(250);
+      toast.success(`اكتمل تنزيل ${ready.length} صورة`, {
+        id: toastId,
+        description: `PNG — دقة ${targetDpi}`,
+      });
+    } catch (e) {
+      toast.error("تعذّر تنزيل الصور", {
+        id: toastId,
+        description: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      downloadBusyRef.current = false;
+      setExporting(null);
+    }
+  };
+
+  const downloadPdf = async () => {
+    const ready = items.filter((i) => i.resultB64);
+    if (ready.length === 0) {
+      toast.warning("لا نتائج بعد — نفّذ رفع الدقة أولاً");
+      return;
+    }
+    if (downloadBusyRef.current) return;
+    downloadBusyRef.current = true;
+    const toastId = "upscale-download-pdf";
+    setExporting({ kind: "pdf", done: 0, total: ready.length });
+    toast.loading("بدأ تجهيز ملف PDF…", {
+      id: toastId,
+      description: `0 / ${ready.length} صفحة`,
+    });
+    try {
+      const { blob, pages } = await buildImagesPdf(
+        ready.map((i) => i.resultB64 as string),
+        {
+          quality: 0.95,
+          onProgress: (done, total) => {
+            setExporting({ kind: "pdf", done, total });
+            toast.loading("جارٍ تجهيز ملف PDF…", {
+              id: toastId,
+              description: `${done} / ${total} صفحة${
+                ready[done - 1] ? ` — ${ready[done - 1].name}` : ""
+              }`,
+            });
+          },
+        }
+      );
+      const fileName = `upscaled_${targetDpi}dpi_${pages}pages.pdf`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+      const sizeMb = (blob.size / (1024 * 1024)).toFixed(2);
+      toast.success(`اكتمل تنزيل PDF — ${pages} صفحة`, {
+        id: toastId,
+        description: `${fileName} (${sizeMb} م.ب) — صفحة A4 تلقائية الاتجاه`,
+      });
+    } catch (e) {
+      toast.error("فشل إنشاء ملف PDF", {
+        id: toastId,
+        description: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      downloadBusyRef.current = false;
+      setExporting(null);
+    }
   };
 
   const sendToExtraction = () => {
@@ -332,8 +455,7 @@ export function UpscaleTab() {
                   )}
                 </div>
                 {selected.resultB64 ? (
-                  <>
-                    <div className="space-y-1.5">
+                  <div className="space-y-1.5">
                       <div className="flex items-center gap-2">
                         <ZoomIn className="h-4 w-4 text-muted-foreground" />
                         <Label className="text-xs">مقارنة قبل/بعد — حرّك المؤشر</Label>
@@ -351,26 +473,78 @@ export function UpscaleTab() {
                         <Badge className="absolute top-2 right-2 bg-primary text-white text-[10px]">بعد {targetDpi}dpi</Badge>
                         <Badge className="absolute top-2 left-2 bg-zinc-700 text-white text-[10px]">قبل ~{selected.estDpi}dpi</Badge>
                       </div>
-                    </div>
-                    <Separator />
-                    <div className="flex flex-wrap gap-2">
-                      <Button variant="outline" className="min-h-11" onClick={() => downloadResult(selected)}>
-                        <Download className="h-4 w-4 me-1" /> تنزيل المحسّنة
-                      </Button>
-                      <Button variant="outline" className="min-h-11" onClick={downloadAll}>
-                        <Download className="h-4 w-4 me-1" /> تنزيل الكل ({doneCount})
-                      </Button>
-                      <div className="grow" />
-                      <Button className="min-h-11 bg-primary hover:bg-primary/90 text-white" onClick={sendToExtraction}>
-                        <Send className="h-4 w-4 me-1" /> إرسال للاستخراج ({doneCount})
-                      </Button>
-                    </div>
-                  </>
+                  </div>
                 ) : (
                   <p className="text-xs text-muted-foreground">
                     بلا نتيجة بعد — اضغط «🚀 رفع الدقة إلى {targetDpi}» أعلاه. المعامل المتوقع: ×
                     {(targetDpi / Math.max(1, selected.estDpi)).toFixed(1)}
                   </p>
+                )}
+                <Separator />
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={() => downloadResult(selected)}
+                    disabled={!selected.resultB64 || exporting !== null}
+                    data-testid="download-one-button"
+                  >
+                    <Download className="h-4 w-4 me-1" /> تنزيل المحسّنة
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={downloadAll}
+                    disabled={doneCount === 0 || exporting !== null}
+                    title="تنزيل كل النتائج كصور PNG منفصلة"
+                    data-testid="download-all-images-button"
+                  >
+                    {exporting?.kind === "images" ? (
+                      <Loader2 className="h-4 w-4 me-1 animate-spin" />
+                    ) : (
+                      <Download className="h-4 w-4 me-1" />
+                    )}
+                    تنزيل الكل — صور ({doneCount})
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="min-h-11"
+                    onClick={downloadPdf}
+                    disabled={doneCount === 0 || exporting !== null}
+                    title="دمج كل النتائج في ملف PDF واحد بجودة عالية — صفحة لكل صورة"
+                    data-testid="download-pdf-button"
+                  >
+                    {exporting?.kind === "pdf" ? (
+                      <Loader2 className="h-4 w-4 me-1 animate-spin" />
+                    ) : (
+                      <FileText className="h-4 w-4 me-1 text-destructive" />
+                    )}
+                    تنزيل الكل — PDF ({doneCount})
+                  </Button>
+                  <div className="grow" />
+                  <Button
+                    className="min-h-11 bg-primary hover:bg-primary/90 text-white"
+                    onClick={sendToExtraction}
+                    disabled={exporting !== null}
+                  >
+                    <Send className="h-4 w-4 me-1" /> إرسال للاستخراج ({doneCount})
+                  </Button>
+                </div>
+                {exporting && (
+                  <div
+                    className="space-y-1 rounded-lg border bg-muted/40 p-2.5"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="download-progress"
+                  >
+                    <Progress
+                      value={(exporting.done / Math.max(1, exporting.total)) * 100}
+                    />
+                    <p className="text-xs text-muted-foreground tabular-nums">
+                      {exporting.kind === "pdf" ? "جارٍ تجهيز ملف PDF" : "جارٍ تنزيل الصور"} —{" "}
+                      {exporting.done} / {exporting.total}
+                    </p>
+                  </div>
                 )}
               </CardContent>
             </Card>
