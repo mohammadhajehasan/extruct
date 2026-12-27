@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-main.py — خدمة "المستخرج الأسطوري" v7.2 (FastAPI على المنفذ 8000).
+main.py — خدمة "المستخرج الأسطوري" v7.2.1 (FastAPI على المنفذ 8000).
 تجمع كل وحدات core/ وتنفذ عقد API الملزم: /home/z/my-project/docs/api-contract.md
 
 مبادئ ملزمة مطبقة هنا:
