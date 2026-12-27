@@ -70,6 +70,8 @@ export function UpscaleTab() {
   const [profiles, setProfiles] = useState<EnhanceProfile[]>([]);
   const [profilesLoaded, setProfilesLoaded] = useState(false);
   const [running, setRunning] = useState(false);
+  /** قراءة الملفات وتحويل صفحات PDF إلى صور — يمنع الرفع المكرر ويظهر حالة الانتظار */
+  const [reading, setReading] = useState(false);
   const [done, setDone] = useState(0);
   const [slider, setSlider] = useState(50);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -104,47 +106,72 @@ export function UpscaleTab() {
 
   const onFiles = async (files: File[]) => {
     void ensureProfiles();
+    setReading(true);
     const pdfs = files.filter((f) => f.type === "application/pdf");
     const imgs = files.filter((f) => f.type.startsWith("image/"));
     const next: UpscaleItem[] = [];
-    for (const f of imgs) {
-      try {
-        const dataUrl = await readFileAsDataUrl(f);
-        const { w, h } = await loadImageSize(dataUrl);
-        next.push({
-          id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          name: f.name, dataUrl, width: w, height: h, estDpi: estimateDpi(w),
-        });
-      } catch {
-        toast.error(`فشل قراءة الملف: ${f.name}`);
-      }
-    }
-    for (const pdf of pdfs) {
-      try {
-        const res = await parsePdf(pdf, settings.dpi);
-        if (res.warning) toast.warning(res.warning);
-        for (const page of res.pages) {
-          if (page.kind !== "image") continue;
-          const dataUrl = b64ToDataUrl(page.image_b64);
-          try {
-            const { w, h } = await loadImageSize(dataUrl);
-            next.push({
-              id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-              name: `${pdf.name} — صفحة ${page.index + 1}`,
-              dataUrl, width: w, height: h, estDpi: estimateDpi(w),
-            });
-          } catch {
-            // صفحة تالفة — تُتجاوز
-          }
+    try {
+      for (const f of imgs) {
+        try {
+          const dataUrl = await readFileAsDataUrl(f);
+          const { w, h } = await loadImageSize(dataUrl);
+          next.push({
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            name: f.name, dataUrl, width: w, height: h, estDpi: estimateDpi(w),
+          });
+        } catch {
+          toast.error(`فشل قراءة الملف: ${f.name}`);
         }
-        toast.success(`أُضيفت صفحات ${pdf.name} الممسوحة للتحسين`);
-      } catch (e) {
-        toast.error(e instanceof Error ? e.message : `فشل تحليل ${pdf.name}`);
       }
-    }
-    if (next.length > 0) {
-      setItems((prev) => [...prev, ...next]);
-      if (!selectedId) setSelectedId(next[0].id);
+      for (const pdf of pdfs) {
+        try {
+          const res = await parsePdf(pdf, settings.dpi);
+          if (res.warning) toast.warning(res.warning);
+          let added = 0;
+          let skipped = 0;
+          for (const page of res.pages) {
+            if (page.kind !== "image") {
+              skipped++;
+              continue;
+            }
+            const dataUrl = b64ToDataUrl(page.image_b64);
+            try {
+              const { w, h } = await loadImageSize(dataUrl);
+              next.push({
+                id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                name: `${pdf.name} — صفحة ${page.index + 1}`,
+                dataUrl, width: w, height: h, estDpi: estimateDpi(w),
+              });
+              added++;
+            } catch {
+              // صفحة تالفة — تُتجاوز وتُحسب ضمن المتخطّاة
+              skipped++;
+            }
+          }
+          if (added > 0) {
+            toast.success(`أُضيفت ${added} صفحة ممسوحة من ${pdf.name} للتحسين`);
+          }
+          if (skipped > 0) {
+            toast.info(
+              added > 0
+                ? `${skipped} صفحة نصية/متجهة في ${pdf.name} لا تحتاج رفع دقة — استخدم تبويب «استخراج المحتوى» أو «الجداول»`
+                : `ملف ${pdf.name} لا يحتوي صفحات ممسوحة (${skipped} صفحة نصية/متجهة) — لا يحتاج رفع دقة، استخدم تبويب «استخراج المحتوى» أو «الجداول»`
+            );
+          }
+          if (added === 0 && skipped === 0) {
+            toast.info(`لم تُضف صفحات من ${pdf.name}`);
+          }
+        } catch (e) {
+          toast.error(e instanceof Error ? e.message : `فشل تحليل ${pdf.name}`);
+        }
+      }
+      if (next.length > 0) {
+        setItems((prev) => [...prev, ...next]);
+        // إظهار أول ملف مرفوع حديثاً في نافذة العرض مباشرة
+        setSelectedId(next[0].id);
+      }
+    } finally {
+      setReading(false);
     }
   };
 
@@ -348,7 +375,17 @@ export function UpscaleTab() {
             ارفع صوراً أو PDF — تُعرض بدقتها الأصلية المقدَّرة، تختار الدقة المستهدفة والبروفايل،
             ثم يُكبَّر كل ملف للوصول إليها مع سلسلة التنقية (تباين + حدة آمنة).
           </p>
-          <ImageDropZone onFiles={onFiles} disabled={running} />
+          <ImageDropZone onFiles={onFiles} disabled={running || reading} />
+          {reading && (
+            <p
+              className="flex items-center gap-1.5 text-xs text-muted-foreground"
+              role="status"
+              data-testid="upload-progress"
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              جارٍ قراءة الملفات وتحويل صفحات PDF إلى صور…
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -404,7 +441,17 @@ export function UpscaleTab() {
                   {running ? <Loader2 className="h-4 w-4 me-1 animate-spin" /> : <ArrowUpFromLine className="h-4 w-4 me-1" />}
                   {running ? `جارٍ الرفع… ${done}/${items.length}` : `🚀 رفع الدقة إلى ${targetDpi}`}
                 </Button>
-                <Button variant="outline" className="min-h-11" onClick={() => setItems([])} disabled={running}>
+                <Button
+                  variant="outline"
+                  className="min-h-11"
+                  onClick={() => {
+                    setItems([]);
+                    setSelectedId(null);
+                    setDone(0);
+                    setSlider(50);
+                  }}
+                  disabled={running || reading}
+                >
                   <Trash2 className="h-4 w-4 me-1" /> مسح الكل
                 </Button>
                 {running && <Progress value={(done / Math.max(1, items.length)) * 100} className="w-full" />}
@@ -466,19 +513,48 @@ export function UpscaleTab() {
                         className="w-full accent-primary" aria-label="مقارنة قبل وبعد"
                       />
                       <div className="relative rounded-lg border overflow-hidden bg-white dark:bg-zinc-900" dir="ltr">
-                        <img src={b64ToDataUrl(selected.resultB64)} alt="بعد التحسين" className="w-full object-contain max-h-96" />
-                        <div className="absolute inset-y-0 left-0 overflow-hidden border-e-2 border-tertiary" style={{ width: `${slider}%` }}>
-                          <img src={selected.dataUrl} alt="قبل التحسين" className="h-full object-cover max-h-96" style={{ width: "100vw", maxWidth: "none" }} />
-                        </div>
+                        <img
+                          src={b64ToDataUrl(selected.resultB64)}
+                          alt="بعد التحسين"
+                          className="block w-full object-contain max-h-96"
+                        />
+                        {/* صورة «قبل» بنفس صندوق ومقاس «بعد» تماماً، تُقصّ بخط الفصل فقط */}
+                        <img
+                          src={selected.dataUrl}
+                          alt="قبل التحسين"
+                          className="pointer-events-none absolute inset-0 h-full w-full object-contain max-h-96"
+                          style={{ clipPath: `inset(0 ${100 - slider}% 0 0)` }}
+                        />
+                        <div
+                          className="pointer-events-none absolute inset-y-0 border-e-2 border-tertiary"
+                          style={{ left: `${slider}%` }}
+                          aria-hidden
+                        />
                         <Badge className="absolute top-2 right-2 bg-primary text-white text-[10px]">بعد {targetDpi}dpi</Badge>
                         <Badge className="absolute top-2 left-2 bg-zinc-700 text-white text-[10px]">قبل ~{selected.estDpi}dpi</Badge>
                       </div>
                   </div>
                 ) : (
-                  <p className="text-xs text-muted-foreground">
-                    بلا نتيجة بعد — اضغط «🚀 رفع الدقة إلى {targetDpi}» أعلاه. المعامل المتوقع: ×
-                    {(targetDpi / Math.max(1, selected.estDpi)).toFixed(1)}
-                  </p>
+                  <div className="space-y-2">
+                    <p className="text-xs text-muted-foreground">
+                      بلا نتيجة بعد — اضغط «🚀 رفع الدقة إلى {targetDpi}» أعلاه. المعامل المتوقع: ×
+                      {(targetDpi / Math.max(1, selected.estDpi)).toFixed(1)}
+                    </p>
+                    <div
+                      className="relative rounded-lg border overflow-hidden bg-white dark:bg-zinc-900"
+                      dir="ltr"
+                      data-testid="before-preview"
+                    >
+                      <img
+                        src={selected.dataUrl}
+                        alt="قبل التحسين"
+                        className="w-full object-contain max-h-96"
+                      />
+                      <Badge className="absolute top-2 left-2 bg-zinc-700 text-white text-[10px]">
+                        قبل التحسين ~{selected.estDpi}dpi
+                      </Badge>
+                    </div>
+                  </div>
                 )}
                 <Separator />
                 <div className="flex flex-wrap gap-2">
