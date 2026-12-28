@@ -37,7 +37,7 @@ import {
 import { readFileAsDataUrl } from "./image-drop-zone";
 import { CsvGrid } from "./csv-grid";
 import { ImageQueue } from "./image-queue";
-import { useExtractorStore, parseCsvSimple, parseTableCsv, toCsvText, gridHeaderless, pdfContinuationHeader, applyPdfContinuationHeader } from "@/lib/extractor/store";
+import { useExtractorStore, parseCsvSimple, parseTableCsv, toCsvText, gridHeaderless, pdfContinuationHeader, applyPdfContinuationHeader, orientTableGrid } from "@/lib/extractor/store";
 import { gridAccuracy } from "@/lib/extractor/accuracy";
 import { AccuracyBadge } from "./accuracy-badge";
 import {
@@ -211,7 +211,9 @@ export function TablesTab() {
   const handlePdf = async (pdf: File) => {
     setPdfParsing(true);
     try {
-      const res = await parsePdf(pdf, settings.dpi);
+      // renderText: الصفحات النصية بلا جداول متجهة تُصيَّر صوراً لقراءتها بالنموذج
+      // (جداول نصية بلا حدود/نص) بدل تجاهلها في تبويب الجداول.
+      const res = await parsePdf(pdf, settings.dpi, { renderText: true });
       if (res.warning) toast.warning(res.warning);
       const imgItems: {
         name: string;
@@ -237,21 +239,26 @@ export function TablesTab() {
           textPageCount++;
         } else {
           nativeCount++;
-          // صفحات PDF النصية: جداول مباشرة بدقة 100% بلا نموذج
+          // صفحات PDF النصية: جداول مباشرة بدقة 100% بلا نموذج.
+          // - orientTableGrid: توحيد ترتيب الأعمدة (م أولاً) مثل مسار النموذج.
+          // - pdfContinuationHeader: الصفحات 2–6 التي تبدأ ببيانات بلا عناوين
+          //   ترث ترويسة أول صفحة سابقة حقيقية من نفس الملف (صفحة 1 أو 2).
           for (const table of page.tables) {
             if (!table || table.length === 0) continue;
-            const grid = table.map((row) => row.map((c) => (c == null ? "" : String(c))));
+            const rawGrid = orientTableGrid(
+              table.map((row) => row.map((c) => (c == null ? "" : String(c))))
+            );
+            const inherited = pdfContinuationHeader(
+              useExtractorStore.getState().tableResults,
+              pdf.name,
+              page.index + 1
+            );
+            const grid = applyPdfContinuationHeader(rawGrid, inherited);
             addTableResult({
               id: `pdf_${page.index}_${Math.random().toString(36).slice(2, 8)}`,
               imageId: `pdf_${pdf.name}_${page.index}`,
               imageName: `${pdf.name} — صفحة ${page.index + 1} (نصية)`,
-              csv: grid
-                .map((row) =>
-                  row
-                    .map((c) => (/[",\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c))
-                    .join(",")
-                )
-                .join("\n"),
+              csv: toCsvText(grid),
               rows: grid.length,
               model: "PDF نصي — بلا نموذج",
               elapsed_ms: 0,

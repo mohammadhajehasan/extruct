@@ -59,6 +59,7 @@ export interface PdfPageNative {
   kind: "native";
   index: number;
   tables: string[][][];
+  text?: string;
 }
 
 export interface PdfPageImage {

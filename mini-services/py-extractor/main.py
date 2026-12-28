@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-main.py — خدمة "المستخرج الأسطوري" v7.2.4 (FastAPI على المنفذ 8000).
+main.py — خدمة "المستخرج الأسطوري" v7.2.5 (FastAPI على المنفذ 8000).
 تجمع كل وحدات core/ وتنفذ عقد API الملزم: /home/z/my-project/docs/api-contract.md
 
 مبادئ ملزمة مطبقة هنا:
@@ -496,7 +496,8 @@ async def enhance(req: EnhanceReq):
 
 @app.post("/api/pdf/parse")
 async def pdf_parse(file: UploadFile = File(...),
-                    dpi: Optional[int] = Form(None)):
+                    dpi: Optional[int] = Form(None),
+                    render_text: Optional[str] = Form(None)):
     t0 = time.time()
     data = await file.read()
     if not data:
@@ -515,9 +516,12 @@ async def pdf_parse(file: UploadFile = File(...),
             requested_dpi = max(150, min(int(dpi), 400))
     except (TypeError, ValueError):
         requested_dpi = None
+    # وضع الجداول يطلب render_text=true لتحويل الصفحات النصية إلى صور للنموذج
+    want_render_text = (render_text or "").strip().lower() in ("1", "true", "yes", "on")
     try:
         parsed = await asyncio.to_thread(pdfio.parse_file, data,
-                                         file.filename or "", requested_dpi)
+                                         file.filename or "", requested_dpi,
+                                         want_render_text)
     except MemoryError as e:  # تقدير الذاكرة المسبق: الدقة × الصفحات > السقف
         return {"ok": False, "error": str(e),
                 "error_type": "file_too_large",
@@ -527,18 +531,15 @@ async def pdf_parse(file: UploadFile = File(...),
     del data  # حرّر بايتات الملف بعد التحليل — لا حاجة لها في الرد
 
     # الصفحات تصل مُرمَّزة مسبقًا من pdfio (image_b64/mime) — لا مصفوفات صور
-    # تُحتجز هنا ولا تمريرة ترميز ثانية تُضاعف الذاكرة. نُزيل text من صفحات
-    # الجداول المدمجة (kind native) التزاماً بعقد /api/pdf/parse (tables فقط)،
-    # أما صفحات kind "text" (نص بلا جداول متجهة) فيبقى نصها — دقته 100%.
+    # تُحتجز هنا ولا تمريرة ترميز ثانية تُضاعف الذاكرة. صفحات kind "native"
+    # تُرجع جداولها + نصها (ليقرأ تبويب المحتوى نص الصفحة أيضاً).
     pages = parsed["pages"]
-    for p in pages:
-        if p.get("kind") == "native":
-            p.pop("text", None)
     audit.log("pdf.parse", target=(file.filename or "")[:80],
               details={"is_pdf": parsed["is_pdf"], "pages": len(pages),
                        "kinds": {k: sum(1 for p in pages if p.get("kind") == k)
                                  for k in ("image", "native", "text")},
                        "requested_dpi": requested_dpi, "render_dpi": parsed.get("render_dpi"),
+                       "render_text": want_render_text,
                        "elapsed_ms": int((time.time() - t0) * 1000)})
     out = {"ok": True, "is_pdf": parsed["is_pdf"], "pages": pages}
     if parsed.get("render_dpi") is not None:

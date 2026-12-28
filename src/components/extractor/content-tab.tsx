@@ -117,20 +117,22 @@ export function ContentTab() {
               dataUrl: b64ToDataUrl(page.image_b64),
               ops: [],
             });
-          } else if (page.kind === "text") {
+          } else if (page.kind === "text" || (page.kind === "native" && (page.text ?? "").trim())) {
             // نص PDF الأصلي كما هو — دقة 100% بلا نموذج (كما هو، بلا تصحيح)
+            // صفحات native ذات نص (خطاب + جدول متجه) يُضاف نصها أيضاً بدل إهمالها.
             next.push({
               id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
               name: `${pdf.name} — صفحة ${page.index + 1}`,
               dataUrl: "",
-              text: page.text,
+              text: page.kind === "text" ? page.text : (page.text ?? ""),
               ops: [],
             });
           }
-          // kind "native" (جداول متجهة) لا محتوى حُرّاً فيه — تُهمل في هذا الوضع
         }
         const imgCount = res.pages.filter((p) => p.kind === "image").length;
-        const txtCount = res.pages.filter((p) => p.kind === "text").length;
+        const txtCount = res.pages.filter(
+          (p) => p.kind === "text" || (p.kind === "native" && (p.text ?? "").trim())
+        ).length;
         if (imgCount > 0) {
           toast.success(`أُضيفت صفحات ${pdf.name} الممسوحة (${imgCount})`);
         }

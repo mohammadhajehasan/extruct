@@ -1,4 +1,4 @@
-// عميل خدمة Python — المستخرج الأسطوري v7.2.4
+// عميل خدمة Python — المستخرج الأسطوري v7.2.5
 // لكل الاستداءات عنوان مطلق لـ backend (PY_EXTRACTOR_URL / NEXT_PUBLIC_PY_BASE)
 // بدون بروكسي — يربط الخادم مباشرة:
 //   - محلياً: NEXT_PUBLIC_PY_BASE=http://127.0.0.1:8000/api (افتراضي إذا لم يُضبط)
@@ -226,17 +226,23 @@ export async function enhance(
   return pyFetch("enhance", jsonInit("POST", { image_b64: imageB64, profile, target_dpi: targetDpi ?? undefined }));
 }
 
-export async function parsePdf(file: File, dpi = 300): Promise<{
+export async function parsePdf(
+  file: File,
+  dpi = 300,
+  opts?: { renderText?: boolean }
+): Promise<{
   is_pdf: boolean;
-  pages:
-    | { kind: "native"; index: number; tables: string[][][]; text?: string }[]
-    | { kind: "image"; index: number; image_b64: string }[]
-    | { kind: "text"; index: number; text: string; tables: [] }[];
+  pages: (
+    | { kind: "native"; index: number; tables: string[][][]; text?: string }
+    | { kind: "image"; index: number; image_b64: string; mime?: string }
+    | { kind: "text"; index: number; text: string; tables: [] }
+  )[];
   warning?: string;
 }> {
   const fd = new FormData();
   fd.append("file", file);
   fd.append("dpi", String(dpi));
+  if (opts?.renderText) fd.append("render_text", "true");
   return pyFetch("pdf/parse", { method: "POST", body: fd });
 }
 
