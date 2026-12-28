@@ -44,6 +44,30 @@ MAX_PAGES = max(0, int(os.environ.get("PDF_MAX_PAGES", "60")))
 # جودة JPEG لصفحات المسح — PNG يضخّم الحمولة والذاكرة ~10 مرات.
 JPEG_QUALITY = int(os.environ.get("PDF_JPEG_QUALITY", "88"))
 
+# نسبة تغطية الصفحة بصور المسح لاعتبارها صفحة مسح رغم وجود طبقة نص OCR.
+# صفحات جداول Word/المتجهة لها رسومات متجهة كثيرة فلا تدخل في هذا الفحص.
+SCAN_IMAGE_COVER_MIN = 0.6
+
+
+def _is_raster_scan(pg, drawings_count: int) -> bool:
+    """هل الصفحة صورة مسح تغطي معظم مساحتها بلا رسومات متجهة (مثلاً مسح + OCR)؟"""
+    if drawings_count >= 4:
+        return False
+    try:
+        page_rect = pg.rect
+        page_area = abs(page_rect)
+        if page_area <= 0:
+            return False
+        covered = 0.0
+        for info in pg.get_image_info(xrefs=False):
+            r = fitz.Rect(info["bbox"]) & page_rect
+            if not r.is_empty:
+                covered += abs(r)
+        return (covered / page_area) >= SCAN_IMAGE_COVER_MIN
+    except Exception:
+        return False
+
+
 # ملاحظة: أُزيل تخزين _PAGE_CACHE المؤقت — كان dict عالميًا غير محدود يحتفظ بمصفوفات
 # كل صفحات كل ملف PDF مرفوع مدى حياة العملية (تسريب ذاكرة مؤكد → OOM/503).
 
@@ -78,25 +102,29 @@ def _parse_single_page(args: tuple) -> dict:
                 continue
         return {"index": i, "kind": "native", "tables": native,
                 "text": text, "image_b64": None, "needs_render": False}
-    else:
+    # صفحة نصية بلا جداول متجهة لكنها صورة مسح تغطي الصفحة (طبقة OCR):
+    # تُصيَّر كصورة لاستخراج الجداول منها بالنموذج بدل تجاهلها.
+    if _is_raster_scan(pg, len(pg.get_drawings())):
         return _render_scan_page(i, pg, render_dpi, text=text)
+    return {"index": i, "kind": "text", "tables": [],
+            "text": text, "image_b64": None, "needs_render": False}
 
 
 def _classify_page(pg) -> tuple:
     """كشف مباشر رخيص (يُنفَّذ في المرحلة الأولى قبل أي render):
     يعيد (kind, data):
-      "image"  → صفحة مسح (بلا نص) — تُصيَّر لاحقاً
+      "image"  → صفحة مسح (بلا نص، أو صورة تغطي الصفحة مع طبقة OCR) — تُصيَّر لاحقاً
       "native" → جدول(ات) متجه(ة) — تُستخرج فوراً بدقة 100% (data = قائمة جداول)
-      "text"   → نص بلا جداول متجهة — يُعاد نصه كما هو (دقة 100%، لا render)
+      "text"   → نص بلا جداول متجهة ولا صورة مسح — يُعاد نصه كما هو (دقة 100%، لا render)
     التجزئة هنا تسمح بتقدير ذاكرة الوصول العشوائي على الصفحات المُصيَّرة فقط."""
     text = pg.get_text().strip()
     if not text:
         return ("image", None)
     try:
-        has_drawings = len(pg.get_drawings()) >= 4
+        drawings_count = len(pg.get_drawings())
     except Exception:
-        has_drawings = False
-    if has_drawings:
+        drawings_count = 0
+    if drawings_count >= 4:
         try:
             tables = pg.find_tables().tables
         except Exception:
@@ -112,6 +140,9 @@ def _classify_page(pg) -> tuple:
                     continue
             if native:
                 return ("native", native)
+    # مسح + طبقة نص OCR: الصورة تغطي الصفحة بلا رسومات متجهة — تُعامَل كصورة
+    if _is_raster_scan(pg, drawings_count):
+        return ("image", None)
     return ("text", text)
 
 
@@ -219,7 +250,8 @@ def pdf_pages_from_bytes(data: bytes, dpi: int = DEFAULT_DPI) -> tuple:
                             "tables": payload, "text": ""})
             else:  # text — نص PDF كما هو، لا نموذج ولا render (دقة 100%)
                 out.append({"kind": "text", "index": i,
-                            "text": payload, "tables": []})
+                            "text": payload, "tables": [],
+                            "needs_render": False})
     return out, warning, render_dpi
 
 

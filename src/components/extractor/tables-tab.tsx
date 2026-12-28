@@ -232,8 +232,8 @@ export function TablesTab() {
             sourcePage: page.index + 1,
           });
         } else if (page.kind === "text") {
-          // صفحة نص بلا جداول متجهة — لا جدول لإخراجه في وضع الجداول؛
-          // يُذكر ذلك للمستخدم بصراحة بدل صورة غير مفيدة.
+          // صفحة نص بلا جداول متجهة ولا صورة مسح — لا جدول لإخراجه في وضع
+          // الجداول؛ يُذكر ذلك للمستخدم بصراحة بدل صورة غير مفيدة.
           textPageCount++;
         } else {
           nativeCount++;
@@ -261,11 +261,26 @@ export function TablesTab() {
         }
       }
       if (imgItems.length > 0) addImages(imgItems);
+      // صفحات لها جدول متجه أو صورة مسح أُضيفت فعلاً: رسالة نجاح تذكرها كلها،
+      // مع ذكر الصفحات النصية البحتة (خطاب/نص) إن وُجدت بدل إخفاء النتيجة.
+      const addedParts: string[] = [];
       if (nativeCount > 0)
-        toast.success(`PDF نصي: ${nativeCount} صفحة جداول أصلية بدقة 100% — الصور الممسوحة أُضيفت للقائمة`);
-      else if (textPageCount > 0)
-        toast.info(`${pdf.name}: ${textPageCount} صفحة نصية بلا جداول متجهة — استخدم تبويب «استخراج المحتوى» لاستعادة نصها`);
-      else toast.success(`PDF ممسوح: أُضيفت ${imgItems.length} صفحة كصور للاستخراج`);
+        addedParts.push(`${nativeCount} صفحة جداول أصلية بدقة 100%`);
+      if (imgItems.length > 0)
+        addedParts.push(`${imgItems.length} صفحة صورة أُضيفت للطابور للاستخراج`);
+      if (addedParts.length > 0) {
+        const textNote =
+          textPageCount > 0
+            ? ` — و${textPageCount} صفحة نصية بلا جداول (تظهر في «استخراج المحتوى»)`
+            : "";
+        toast.success(`${pdf.name}: ${addedParts.join(" + ")}${textNote}`);
+      } else if (textPageCount > 0) {
+        toast.info(
+          `${pdf.name}: ${textPageCount} صفحة نصية بلا جداول متجهة ولا صورة مسح — استخدم تبويب «استخراج المحتوى» لاستعادة نصها`
+        );
+      } else {
+        toast.success(`PDF ممسوح: أُضيفت ${imgItems.length} صفحة كصور للاستخراج`);
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "فشل تحليل الـPDF");
     } finally {
