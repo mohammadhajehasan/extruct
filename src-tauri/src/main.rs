@@ -170,7 +170,7 @@ fn main() {
 
                 let builder =
                     WebviewWindowBuilder::new(&handle, "main", WebviewUrl::App("index.html".into()))
-                        .title("المستخرج الأسطوري v7.2.2")
+                        .title("المستخرج الأسطوري v7.2.3")
                         .inner_size(1400.0, 900.0)
                         .min_inner_size(1024.0, 700.0)
                         .resizable(true)

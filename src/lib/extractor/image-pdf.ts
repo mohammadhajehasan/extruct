@@ -178,7 +178,7 @@ export async function buildImagesPdf(
 
   beginObj(
     3,
-    "<< /Title (Al-Mustakhrij - Upscaled Images) /Creator (Al-Mustakhrij) /Producer (Al-Mustakhrij v7.2.2) >>"
+    "<< /Title (Al-Mustakhrij - Upscaled Images) /Creator (Al-Mustakhrij) /Producer (Al-Mustakhrij v7.2.3) >>"
   );
   push("endobj\n");
 
