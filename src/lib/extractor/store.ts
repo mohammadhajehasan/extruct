@@ -136,6 +136,8 @@ export interface TableResult {
   model: string;
   elapsed_ms: number;
   native?: boolean; // PDF نصي — دقة 100% بلا نموذج
+  sourceFile?: string; // ملف PDF الأصلي — لربط الصفحات المستمرة بترويسة الصفحة الأولى
+  sourcePage?: number; // رقم صفحة PDF (1-مبني)
 }
 
 export interface MechanicRecord {
@@ -461,7 +463,15 @@ retryExtraction: async (imageId, mode) => {
           const res = await smartExtract({ mode, imagesB64: srcB64s });
           if (mode === "tables") {
             const { cleanCsvText } = await import("./api");
-            const grid = parseTableCsv(cleanCsvText(res.text));
+            const rawGrid = parseTableCsv(cleanCsvText(res.text));
+            // الصفحات المستمرة من PDF ترث ترويسة أول صفحة سابقة (2) أيضاً
+            // عند إعادة المحاولة من تبويب الأفلاس.
+            const inherited = pdfContinuationHeader(
+              st.tableResults,
+              img?.sourceFile,
+              img?.sourcePage
+            );
+            const grid = applyPdfContinuationHeader(rawGrid, inherited);
             const csv = toCsvText(grid);
             const resultId = `tbl_${imageId}_${Date.now().toString(36)}`;
             // Use img data for single image, failure data for group
@@ -475,6 +485,8 @@ retryExtraction: async (imageId, mode) => {
               rows: grid.length,
               model: res.model,
               elapsed_ms: res.elapsed_ms,
+              sourceFile: img?.sourceFile,
+              sourcePage: img?.sourcePage,
             });
             const unclear: Parameters<typeof st.addReviewItems>[0] = [];
             grid.forEach((row, ri) => {
@@ -751,6 +763,82 @@ export function gridHeaderless(grid: string[][]): boolean {
     const v = (c ?? "").trim();
     return vinLike.test(v) || (numLike.test(v) && v.length >= 2);
   });
+}
+
+/**
+ * ترويسة صفحة جدول مستمرة من PDF: أول صف عناوين حقيقي من أول صفحة سابقة
+ * مستخرجة من نفس الملف (صفحة 2 عادةً) — تُطبَّق على الصفحات 3–6 التي تبدأ
+ * بصفوف بيانات أو بترويسة دخيلة من النموذج.
+ */
+export function pdfContinuationHeader(
+  results: TableResult[],
+  sourceFile: string | undefined,
+  sourcePage: number | undefined
+): string[] | null {
+  if (!sourceFile || !sourcePage) return null;
+  const earlier = results
+    .filter(
+      (t) =>
+        t.sourceFile === sourceFile &&
+        typeof t.sourcePage === "number" &&
+        t.sourcePage < sourcePage
+    )
+    .map((t) => ({ page: t.sourcePage as number, grid: parseCsvSimple(t.csv) }))
+    .filter(({ grid }) => grid.length > 0 && !gridHeaderless(grid))
+    .sort((a, b) => a.page - b.page);
+  return earlier.length > 0 ? earlier[0].grid[0] : null;
+}
+
+/** عرض الأعمدة الغالب في شبكة (صفوف الشبكة عادةً بنفس العرض). */
+function modalRowWidth(grid: string[][]): number {
+  const counts = new Map<number, number>();
+  for (const row of grid) counts.set(row.length, (counts.get(row.length) ?? 0) + 1);
+  let width = 0;
+  let best = 0;
+  for (const [w, n] of counts) {
+    if (n > best || (n === best && w > width)) {
+      width = w;
+      best = n;
+    }
+  }
+  return width;
+}
+
+/** يوحّد عرض صف العناوين ليطابق عرض أعمدة الجدول (حشو/قصّ عند الاختلاف). */
+function fitHeaderWidth(header: string[], width: number): string[] {
+  if (header.length === width) return header.slice();
+  if (header.length > width) return header.slice(0, width);
+  return [...header, ...Array(width - header.length).fill("")];
+}
+
+/**
+ * يُسبق شبكة صفحة مستمرة (3–6) بصف عناوين صفحة 2 الفعلي:
+ * - إن بدأت الشبكة ببيانات (بلا ترويسة) يُضاف صف العناوين قبلها.
+ * - إن أعاد النموذج ترويسة مختلفة/دخيلة (كلمات بدل البيانات أو عرض أعمدة غير
+ *   متوافق) تُستبدل بترويسة صفحة 2 الفعلية بدل إظهار شارة «لا ترويسة».
+ */
+export function applyPdfContinuationHeader(
+  grid: string[][],
+  header: string[] | null | undefined
+): string[][] {
+  if (!grid.length || !header || header.length === 0) return grid;
+  const width = modalRowWidth(grid);
+  if (width === 0) return grid;
+  const canonical = fitHeaderWidth(header, width);
+  const first = grid[0];
+  const sameAsHeader =
+    first.length === canonical.length &&
+    first.every((c, i) => (c ?? "").trim() === (canonical[i] ?? "").trim());
+  if (sameAsHeader) return [canonical, ...grid.slice(1)];
+  let rows = grid;
+  if (first.length !== width) {
+    // صف أول بعرض مختلف عن أعمدة الجدول = ترويسة دخيلة من النموذج
+    rows = grid.slice(1);
+  } else if (!gridHeaderless(grid)) {
+    // صف أول يشبه ترويسة (بلا أرقام/معرّفات) لكنه ليس ترويسة صفحة 2
+    rows = grid.slice(1);
+  }
+  return [canonical, ...rows];
 }
 
 export async function kbFewshot(field: string, wrong?: string): Promise<{

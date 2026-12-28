@@ -37,7 +37,7 @@ import {
 import { readFileAsDataUrl } from "./image-drop-zone";
 import { CsvGrid } from "./csv-grid";
 import { ImageQueue } from "./image-queue";
-import { useExtractorStore, parseCsvSimple, parseTableCsv, toCsvText, gridHeaderless } from "@/lib/extractor/store";
+import { useExtractorStore, parseCsvSimple, parseTableCsv, toCsvText, gridHeaderless, pdfContinuationHeader, applyPdfContinuationHeader } from "@/lib/extractor/store";
 import { gridAccuracy } from "@/lib/extractor/accuracy";
 import { AccuracyBadge } from "./accuracy-badge";
 import {
@@ -256,6 +256,8 @@ export function TablesTab() {
               model: "PDF نصي — بلا نموذج",
               elapsed_ms: 0,
               native: true,
+              sourceFile: pdf.name,
+              sourcePage: page.index + 1,
             });
           }
         }
@@ -421,7 +423,15 @@ export function TablesTab() {
         consensus: settings.consensusEnabled,
         signal,
       });
-      const grid = parseTableCsv(cleanCsvText(res.text));
+      const rawGrid = parseTableCsv(cleanCsvText(res.text));
+      // صفحة جدول مستمرة (3–6): استخدم ترويسة أول صفحة سابقة (صفحة 2)
+      // بدل اعتبار أول صف بيانات ترويسة وإظهار شارة «لا ترويسة».
+      const inherited = pdfContinuationHeader(
+        useExtractorStore.getState().tableResults,
+        item.sourceFile,
+        item.sourcePage
+      );
+      const grid = applyPdfContinuationHeader(rawGrid, inherited);
       const csv = toCsvText(grid);
       // تحقق من أن النتيجة ليست فارغة أو مجرد "-"
       if (!csv || csv.trim() === "-" || csv.trim() === "") {
@@ -437,6 +447,8 @@ export function TablesTab() {
         rows: grid.length,
         model: res.model,
         elapsed_ms: res.elapsed_ms,
+        sourceFile: item.sourceFile,
+        sourcePage: item.sourcePage,
       });
       // الغموض يُعلَّم: خلايا UNCLEAR / UNCERTAIN → طابور التدقيق
       const markedCount = queueMarkedCells(grid, imageId, resultId, item.name);
@@ -520,6 +532,14 @@ export function TablesTab() {
       toast.info("كل الصور مستخرجة مسبقاً");
       return;
     }
+    // ترتيب صفحات نفس PDF تصاعدياً حتى تُستخرج صفحة العناوين (2) قبل
+    // الصفحات المستمرة (3–6) التي ترث ترويستها. ترتيب مستقر لبقية العناصر.
+    pending.sort((a, b) => {
+      if (a.sourceFile && a.sourceFile === b.sourceFile && a.sourcePage && b.sourcePage) {
+        return a.sourcePage - b.sourcePage;
+      }
+      return 0;
+    });
 
     // Process each image individually — sending 3+ base64 images in one request
     // causes 502 on Render free tier. For multi-page PDFs, use the
@@ -534,7 +554,14 @@ export function TablesTab() {
         const b64 = await getExtractB64(item);
         if (ac.signal.aborted) break;
         const res = await smartExtract({ mode: "tables", imagesB64: [b64], merge: false, concurrency: settings.concurrency, consensus: settings.consensusEnabled, signal: ac.signal });
-        const grid = parseTableCsv(cleanCsvText(res.text));
+        const rawGrid = parseTableCsv(cleanCsvText(res.text));
+        // الصفحات المستمرة من نفس PDF ترث ترويسة أول صفحة سابقة مستخرجة (2)
+        const inherited = pdfContinuationHeader(
+          useExtractorStore.getState().tableResults,
+          item.sourceFile,
+          item.sourcePage
+        );
+        const grid = applyPdfContinuationHeader(rawGrid, inherited);
         const csv = toCsvText(grid);
         if (!csv || csv.trim() === "-" || csv.trim() === "") continue;
         const resultId = `tbl_${item.id}_${Date.now().toString(36)}`;
@@ -547,6 +574,8 @@ export function TablesTab() {
           rows: grid.length,
           model: res.model,
           elapsed_ms: res.elapsed_ms,
+          sourceFile: item.sourceFile,
+          sourcePage: item.sourcePage,
         });
         queueMarkedCells(grid, item.id, resultId, item.name);
       } catch (e) {
