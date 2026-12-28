@@ -1,4 +1,4 @@
-# extruct — المستخرج الأسطوري / Legendary Extractor v7.2.3
+# extruct — المستخرج الأسطوري / Legendary Extractor v7.2.4
 
 نظام استخراج ذكي للبيانات من الصور وملفات PDF باستخدام نماذج الذكاء الاصطناعي (رؤية + لغة)، مع مراجعة بشرية، وتصدير CSV/Excel، وتدقيق تلقائي.
 
@@ -128,7 +128,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-desktop.ps1
 2. نسخ `dist/py-extractor` إلى `src-tauri/binaries/py-extractor`.
 3. `npx tauri build` (يشغّل `npm run build:desktop` تلقائياً ثم يترجم Rust ويصنع المثبّت).
 
-الناتج: `src-tauri/target/release/bundle/nsis/Al-Mustakhrij_7.2.3_x64-setup.exe`
+الناتج: `src-tauri/target/release/bundle/nsis/Al-Mustakhrij_7.2.4_x64-setup.exe`
 (ويمكن تشغيل `src-tauri/target/release/Al-Mustakhrij.exe` من مكانه مع مجلد `py-extractor/` المجاور).
 
 > تنبيه: Tesseract (OCR) و zbar (الباركود) قدرات اختيارية تعتمد على وجود مكوّنات النظام؛ عند غيابها يعمل النظام
